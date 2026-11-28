@@ -1114,6 +1114,8 @@ struct BridgeSt
     std::vector<melonDS::u8> lastParty, lastPkt;
     melonDS::u32 roleSeenAt[9] = {0};
     melonDS::u32 dbgTx = 0, dbgRx = 0, dbgPktTx = 0, dbgPktRx = 0;
+    bool battleShared = false;  // latched for the rest of a battle once it proves shared
+    bool blockSpeed = false;    // fast-forward and speed-up are off while this is set
 
     melonDS::u8 FreshPeerMask(int myRole) const
     {
@@ -1139,6 +1141,7 @@ void BridgePump(melonDS::NDS* nds)
 {
     using namespace melonDS;
     gBr.frame++;
+    gBr.blockSpeed = false;         // recomputed at the end of a full pump
 
     mpnet::gNet.pollRequest();      // Host/Join Online Game... from the menu
     if (mpnet::gNet.mode == 0)
@@ -1419,7 +1422,16 @@ void BridgePump(melonDS::NDS* nds)
         apWr8(nds, gBr.ctl + 9, mask);
         apWr8(nds, gBr.ctl + 7, mask ? 2 : 1);
         mpnet::gNet.beaconTick(gBr.frame, mask ? 2 : 1);
+
+        // Speed-up lock: the ROM only waits on a partner or publishes moveReady in a battle shared with another player.
+        u8 inBattle = apRd8(nds, gBr.exportBlk + 0x10);
+        if (!inBattle) gBr.battleShared = false;
+        else if (apRd8(nds, gBr.exportBlk + 0x1F)) gBr.battleShared = true;
+        u32 waitPtr = apRd32(nds, gBr.disc + 9*4);
+        bool waiting = waitPtr >= 0x02000000 && waitPtr < 0x02400000 && apRd32(nds, waitPtr) != 0;
+        gBr.blockSpeed = mask && inBattle && (waiting || gBr.battleShared);
     }
+    else gBr.battleShared = false;
 }
 
 }
@@ -1747,6 +1759,9 @@ void EmuThread::run()
             if (emuInstance->hotkeyPressed(HK_AudioMuteToggle)) emuInstance->toggleAudioMute();
 
             bool enablefastforward = emuInstance->hotkeyDown(HK_FastForward) | emuInstance->fastForwardToggled;
+            // Project PM: normal speed only while a battle is shared with another player
+            const bool mpSpeedLock = gBr.blockSpeed;
+            if (mpSpeedLock) enablefastforward = false;
             bool enableslowmo = emuInstance->hotkeyDown(HK_SlowMo) | emuInstance->slowmoToggled;
 
             if (useOpenGL)
@@ -1768,8 +1783,9 @@ void EmuThread::run()
 
             if (slowmo) emuInstance->curFPS = emuInstance->slowmoFPS;
             else if (fastforward) emuInstance->curFPS = emuInstance->fastForwardFPS;
-            else if (!emuInstance->doLimitFPS && !emuInstance->doAudioSync) emuInstance->curFPS = 1000.0;
+            else if (!emuInstance->doLimitFPS && !emuInstance->doAudioSync && !mpSpeedLock) emuInstance->curFPS = 1000.0;
             else emuInstance->curFPS = emuInstance->targetFPS;
+            if (mpSpeedLock && !slowmo && emuInstance->curFPS > 60.0) emuInstance->curFPS = 60.0;
 
             if (emuInstance->audioDSiVolumeSync && emuInstance->nds->ConsoleType == 1)
             {
@@ -1791,7 +1807,7 @@ void EmuThread::run()
 
             if (frametimeStep < 0.001) frametimeStep = 0.001;
 
-            if (emuInstance->doLimitFPS)
+            if (emuInstance->doLimitFPS || mpSpeedLock)
             {
                 double curtime = SDL_GetPerformanceCounter() * perfCountsSec;
 
