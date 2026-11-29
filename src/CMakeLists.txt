@@ -42,6 +42,7 @@ add_library(core STATIC
     GPU3D_Texcache.cpp
     GPU3D_Texcache.h
     Mic.cpp
+    MusicMirror.cpp
     NDS.cpp
     NDSCart.cpp
     Platform.h
