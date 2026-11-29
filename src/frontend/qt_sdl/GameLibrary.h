@@ -85,8 +85,8 @@ public:
     explicit GameLibrary(QWidget* parent = nullptr);
     ~GameLibrary();
 
-    QString folder() const { return romFolder; }
-    void setFolder(const QString& folder);
+    QStringList folders() const { return romFolders; }
+    void setFolders(const QStringList& folders);
     void setRecent(const QStringList& recent);
 
     // shows a "Resume" button when the library was opened over a paused game
@@ -97,7 +97,7 @@ public:
 signals:
     void launchRequested(const QString& path);
     void openFileRequested();
-    void folderChanged(const QString& folder);
+    void foldersChanged(const QStringList& folders);
     void resumeRequested();
 
 public slots:
@@ -108,17 +108,20 @@ protected:
 
 private slots:
     void onChooseFolder();
+    void onManageFolders();
     void onActivated(const QModelIndex& index);
     void onContextMenu(const QPoint& pos);
     void onSearchChanged(const QString& text);
 
 private:
     void scanFinished(int generation, std::vector<GameEntry> entries);
+    void addFolder(const QString& dir);
+    void removeFolder(const QString& dir);
     void rebuildRecent();
     void updateState();
     static void addEntry(QStandardItemModel* model, const GameEntry& entry);
 
-    QString romFolder;
+    QStringList romFolders;
     QStringList recentFiles;
     int scanGeneration = 0;
     bool scanning = false;

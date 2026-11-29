@@ -21,7 +21,11 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDirIterator>
+#include <QListWidget>
+#include <QSet>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -103,21 +107,29 @@ QString fallbackTitle(const QString& path)
     return QFileInfo(name).completeBaseName();
 }
 
-std::vector<GameEntry> scanFolder(const QString& folder)
+std::vector<GameEntry> scanFolders(const QStringList& folders)
 {
     std::vector<GameEntry> entries;
-    QDirIterator it(folder, kRomFilters, QDir::Files | QDir::Readable,
-                    QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+    QSet<QString> seen; // folders may overlap (one inside another)
 
     int n = 0;
-    while (it.hasNext() && n < kMaxScannedFiles)
+    for (const QString& folder : folders)
     {
-        QString path = it.next();
-        n++;
+        QDirIterator it(folder, kRomFilters, QDir::Files | QDir::Readable,
+                        QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
 
-        GameEntry entry;
-        if (readGameEntry(path, entry))
-            entries.push_back(std::move(entry));
+        while (it.hasNext() && n < kMaxScannedFiles)
+        {
+            QString path = it.next();
+            QString canon = QFileInfo(path).canonicalFilePath();
+            if (seen.contains(canon)) continue;
+            seen.insert(canon);
+            n++;
+
+            GameEntry entry;
+            if (readGameEntry(path, entry))
+                entries.push_back(std::move(entry));
+        }
     }
 
     std::sort(entries.begin(), entries.end(), [](const GameEntry& a, const GameEntry& b)
@@ -447,9 +459,9 @@ GameLibrary::GameLibrary(QWidget* parent) : QWidget(parent)
     connect(btnOpen, &QPushButton::clicked, this, &GameLibrary::openFileRequested);
     hl->addWidget(btnOpen);
 
-    auto btnFolder = new QPushButton("ROM folder…", header);
-    btnFolder->setToolTip("Choose the folder the library shows");
-    connect(btnFolder, &QPushButton::clicked, this, &GameLibrary::onChooseFolder);
+    auto btnFolder = new QPushButton("ROM folders…", header);
+    btnFolder->setToolTip("Add or remove the folders the library shows");
+    connect(btnFolder, &QPushButton::clicked, this, &GameLibrary::onManageFolders);
     hl->addWidget(btnFolder);
 
     auto btnRefresh = new QPushButton("Refresh", header);
@@ -553,13 +565,32 @@ GameLibrary::~GameLibrary()
     }
 }
 
-void GameLibrary::setFolder(const QString& folder)
+void GameLibrary::setFolders(const QStringList& folders)
 {
-    if (folder == romFolder && (gamesModel->rowCount() > 0 || scanning))
+    QStringList clean;
+    for (const QString& f : folders)
+        if (!f.isEmpty() && !clean.contains(f)) clean.append(f);
+
+    if (clean == romFolders && (gamesModel->rowCount() > 0 || scanning))
         return;
 
-    romFolder = folder;
+    romFolders = clean;
     refresh();
+}
+
+void GameLibrary::addFolder(const QString& dir)
+{
+    if (dir.isEmpty() || romFolders.contains(dir)) return;
+    romFolders.append(dir);
+    refresh();
+    emit foldersChanged(romFolders);
+}
+
+void GameLibrary::removeFolder(const QString& dir)
+{
+    if (!romFolders.removeAll(dir)) return;
+    refresh();
+    emit foldersChanged(romFolders);
 }
 
 void GameLibrary::setRecent(const QStringList& recent)
@@ -586,7 +617,11 @@ void GameLibrary::refresh()
 {
     const int generation = ++scanGeneration;
 
-    if (romFolder.isEmpty() || !QDir(romFolder).exists())
+    QStringList existing;
+    for (const QString& f : romFolders)
+        if (QDir(f).exists()) existing.append(f);
+
+    if (existing.isEmpty())
     {
         gamesModel->clear();
         scanning = false;
@@ -607,10 +642,9 @@ void GameLibrary::refresh()
     }
 
     QPointer<GameLibrary> self(this);
-    QString folder = romFolder;
-    scanThread = QThread::create([self, folder, generation]()
+    scanThread = QThread::create([self, existing, generation]()
     {
-        std::vector<GameEntry> entries = scanFolder(folder);
+        std::vector<GameEntry> entries = scanFolders(existing);
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, generation, entries = std::move(entries)]() mutable
         {
@@ -684,10 +718,17 @@ void GameLibrary::rebuildRecent()
 
 void GameLibrary::updateState()
 {
-    QString folderText = romFolder.isEmpty() ? QString("No ROM folder chosen")
-                                             : QDir::toNativeSeparators(romFolder);
+    QString folderText;
+    if (romFolders.isEmpty())
+        folderText = "No ROM folder chosen";
+    else if (romFolders.size() == 1)
+        folderText = QDir::toNativeSeparators(romFolders[0]);
+    else
+        folderText = QString("%1 ROM folders").arg(romFolders.size());
     folderLabel->setText(folderLabel->fontMetrics().elidedText(folderText, Qt::ElideMiddle, 230));
-    folderLabel->setToolTip(romFolder.isEmpty() ? QString() : folderText);
+    QStringList nativeFolders;
+    for (const QString& f : romFolders) nativeFolders.append(QDir::toNativeSeparators(f));
+    folderLabel->setToolTip(nativeFolders.join('\n'));
 
     const int total = gamesModel->rowCount();
     const int shown = filterModel->rowCount();
@@ -703,20 +744,27 @@ void GameLibrary::updateState()
     recentSection->setVisible(recentModel->rowCount() > 0 && !searching);
     gridTitle->setText(searching ? "SEARCH RESULTS" : "ALL GAMES");
 
-    const bool haveFolder = !romFolder.isEmpty() && QDir(romFolder).exists();
+    bool haveFolder = false;
+    for (const QString& f : romFolders)
+        if (QDir(f).exists()) haveFolder = true;
+
     if (!haveFolder && recentModel->rowCount() == 0)
     {
-        emptyTitle->setText(romFolder.isEmpty() ? "Welcome to melonDS" : "ROM folder not found");
-        emptyText->setText(romFolder.isEmpty()
+        emptyTitle->setText(romFolders.isEmpty() ? "Welcome to melonDS"
+                            : (romFolders.size() == 1 ? "ROM folder not found" : "ROM folders not found"));
+        emptyText->setText(romFolders.isEmpty()
             ? "Pick the folder where you keep your DS games and they'll show up here,\n"
               "with their icons and titles. Subfolders are included."
-            : QString("%1 doesn't exist any more. Choose another folder.").arg(QDir::toNativeSeparators(romFolder)));
+            : QString("%1 doesn't exist any more. Choose another folder.")
+                  .arg(romFolders.size() == 1 ? QDir::toNativeSeparators(romFolders[0]) : QString("None of your ROM folders")));
         pages->setCurrentIndex(1);
     }
     else if (haveFolder && !scanning && total == 0 && recentModel->rowCount() == 0)
     {
         emptyTitle->setText("No games found");
-        emptyText->setText(QString("No .nds or .dsi files in %1.").arg(QDir::toNativeSeparators(romFolder)));
+        emptyText->setText(romFolders.size() == 1
+            ? QString("No .nds or .dsi files in %1.").arg(QDir::toNativeSeparators(romFolders[0]))
+            : QString("No .nds or .dsi files in your %1 ROM folders.").arg(romFolders.size()));
         pages->setCurrentIndex(1);
     }
     else
@@ -727,14 +775,82 @@ void GameLibrary::updateState()
 
 void GameLibrary::onChooseFolder()
 {
-    QString dir = QFileDialog::getExistingDirectory(this, "Choose ROM folder",
-                                                    romFolder.isEmpty() ? QDir::homePath() : romFolder);
+    QString dir = QFileDialog::getExistingDirectory(this, "Add ROM folder",
+                                                    romFolders.isEmpty() ? QDir::homePath() : romFolders.last());
     if (dir.isEmpty())
         return;
 
-    romFolder = QString(); // force a rescan even if it's the same folder
-    setFolder(dir);
-    emit folderChanged(dir);
+    if (romFolders.contains(dir))
+        refresh();
+    else
+        addFolder(dir);
+}
+
+void GameLibrary::onManageFolders()
+{
+    // nothing to manage yet: go straight to picking one
+    if (romFolders.isEmpty())
+    {
+        onChooseFolder();
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle("ROM folders");
+    dlg.resize(560, 320);
+
+    auto layout = new QVBoxLayout(&dlg);
+    auto info = new QLabel("The library shows the games in all of these folders, including subfolders.", &dlg);
+    info->setWordWrap(true);
+    layout->addWidget(info);
+
+    auto list = new QListWidget(&dlg);
+    auto fill = [&]()
+    {
+        list->clear();
+        for (const QString& f : romFolders)
+        {
+            auto item = new QListWidgetItem(QDir::toNativeSeparators(f), list);
+            item->setData(Qt::UserRole, f);
+            if (!QDir(f).exists())
+                item->setText(item->text() + "   (not found)");
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    fill();
+    layout->addWidget(list, 1);
+
+    auto buttons = new QHBoxLayout();
+    auto btnAdd = new QPushButton("Add folder…", &dlg);
+    auto btnRemove = new QPushButton("Remove", &dlg);
+    auto btnDone = new QPushButton("Done", &dlg);
+    btnDone->setDefault(true);
+    buttons->addWidget(btnAdd);
+    buttons->addWidget(btnRemove);
+    buttons->addStretch(1);
+    buttons->addWidget(btnDone);
+    layout->addLayout(buttons);
+
+    connect(btnAdd, &QPushButton::clicked, &dlg, [&]()
+    {
+        onChooseFolder();
+        fill();
+        list->setCurrentRow(list->count() - 1);
+    });
+    connect(btnRemove, &QPushButton::clicked, &dlg, [&]()
+    {
+        QListWidgetItem* item = list->currentItem();
+        if (!item) return;
+        int row = list->currentRow();
+        removeFolder(item->data(Qt::UserRole).toString());
+        fill();
+        if (list->count() > 0) list->setCurrentRow(std::min(row, list->count() - 1));
+    });
+    connect(list, &QListWidget::currentRowChanged, &dlg, [&](int row) { btnRemove->setEnabled(row >= 0); });
+    connect(btnDone, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    list->setFocus();
+    dlg.exec();
 }
 
 void GameLibrary::onActivated(const QModelIndex& index)
