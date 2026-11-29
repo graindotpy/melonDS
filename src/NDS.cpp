@@ -104,6 +104,7 @@ NDS::NDS(NDSArgs&& args, int type, void* userdata) noexcept :
     NDSCartSlot(*this, 0, nullptr),
     GBACartSlot(*this, nullptr),
     AREngine(*this),
+    Music(*this),
     ARM9(*this, args.GDB, args.JIT.has_value()),
     ARM7(*this, args.GDB, args.JIT.has_value()),
 #ifdef GDBSTUB_ENABLED
@@ -544,6 +545,7 @@ void NDS::Reset()
     NDSCartSlot.Reset();
     GBACartSlot.Reset();
     SPU.Reset();
+    Music.Reset();
     Mic.Reset();
     SPI.Reset();
     RTC.Reset();
@@ -780,6 +782,8 @@ bool NDS::DoSavestate(Savestate* file)
         SPU.SetPowerCnt(PowerControl7 & 0x0001);
         Wifi.SetPowerCnt(PowerControl7 & 0x0002);
 
+        Music.OnSavestateLoaded();
+
 #ifdef JIT_ENABLED
         JIT.Reset();
 #endif
@@ -792,6 +796,7 @@ bool NDS::DoSavestate(Savestate* file)
 
 void NDS::SetNDSCart(std::unique_ptr<NDSCart::CartCommon>&& cart)
 {
+    Music.Reset();
     NDSCartSlot.SetCart(std::move(cart));
     // The existing cart will always be ejected;
     // if cart is null, then that's equivalent to ejecting a cart
@@ -1083,6 +1088,8 @@ u32 NDS::RunFrame()
 #endif
         break;
     }
+
+    Music.OnFrameEnd();
 
     // Ensure the last audio samples produced for this frame are available to the frontend immediately
     SPU.BufferAudio();
@@ -3558,6 +3565,8 @@ void NDS::ARM9IOWrite32(u32 addr, u32 val)
                 IPCFIFO9.Write(val);
                 if ((IPCFIFOCnt7 & 0x0400) && wasempty)
                     SetIRQ(1, IRQ_IPCRecv);
+
+                Music.OnIPCSend9(val);
             }
         }
         return;

@@ -97,6 +97,16 @@
         </property>
        </widget>
       </item>
+      <item>
+       <widget class="QCheckBox" name="cbMusicNormalSpeed">
+        <property name="toolTip">
+         <string>In games that use Nintendo's sound driver (such as Pokémon), music keeps playing at normal speed while fast forwarding. Sound effects stay sped up. If the mute option above is on, only the music is heard.</string>
+        </property>
+        <property name="text">
+         <string>Keep music at normal speed while fast forwarding</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>

@@ -113,6 +113,7 @@ DefaultList<bool> DefaultBools =
 #endif
     {"DSi.DSP.HLE", true},
     {"Instance*.RTC.SyncToHost", true},
+    {"MusicNormalSpeedFastForward", true},
 };
 
 DefaultList<std::string> DefaultStrings =

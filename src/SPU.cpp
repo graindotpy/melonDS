@@ -869,18 +869,18 @@ void SPU::Mix(u32 spucycles)
         s32 ch3 = Channels[3].DoRun(spucycles);
 
         // TODO: addition from capture registers
-        Channels[0].PanOutput(ch0, left, right);
-        Channels[2].PanOutput(ch2, left, right);
+        if (!(MuteMask & (1<<0))) Channels[0].PanOutput(ch0, left, right);
+        if (!(MuteMask & (1<<2))) Channels[2].PanOutput(ch2, left, right);
 
-        if (!(Cnt & (1<<12))) Channels[1].PanOutput(ch1, left, right);
-        if (!(Cnt & (1<<13))) Channels[3].PanOutput(ch3, left, right);
+        if (!(Cnt & (1<<12)) && !(MuteMask & (1<<1))) Channels[1].PanOutput(ch1, left, right);
+        if (!(Cnt & (1<<13)) && !(MuteMask & (1<<3))) Channels[3].PanOutput(ch3, left, right);
 
         for (int i = 4; i < 16; i++)
         {
             SPUChannel* chan = &Channels[i];
 
             s32 channel = chan->DoRun(spucycles);
-            chan->PanOutput(channel, left, right);
+            if (!(MuteMask & (1<<i))) chan->PanOutput(channel, left, right);
         }
 
         // sound capture

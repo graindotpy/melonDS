@@ -175,26 +175,33 @@ void EmuInstance::audioCallback(void* data, Uint8* stream, int len)
     SDL_CondSignal(inst->audioSyncCond);
     SDL_UnlockMutex(inst->audioSyncLock);
 
-    if ((num_in < 1) || inst->audioMutedByWindowFocus || inst->audioMutedToggle || inst->audioMutedByFastForward)
+    bool muted = inst->audioMutedByWindowFocus || inst->audioMutedToggle;
+
+    if ((num_in < 1) || muted || inst->audioMutedByFastForward)
     {
         memset(stream, 0, len*sizeof(s16)*2);
-        return;
     }
-
-    if (inst->audioVolume < 256)
+    else
     {
-        s16* samples = (s16*) stream;
-        for (int i = 0; i < num_in * 2; i++)
-            samples[i] = ((s32) samples[i] * inst->audioVolume) >> 8;
+        if (inst->audioVolume < 256)
+        {
+            s16* samples = (s16*) stream;
+            for (int i = 0; i < num_in * 2; i++)
+                samples[i] = ((s32) samples[i] * inst->audioVolume) >> 8;
+        }
+
+        if (num_in < len_in)
+        {
+            int last = num_in-1;
+
+            for (int i = num_in; i < len_in; i++)
+                ((u32*)stream)[i] = ((u32*)stream)[last];
+        }
     }
 
-    if (num_in < len_in)
-    {
-        int last = num_in-1;
-
-        for (int i = num_in; i < len_in; i++)
-            ((u32*)stream)[i] = ((u32*)stream)[last];
-    }
+    // music played at normal speed while fast-forwarding, see MusicMirror.
+    // It keeps time with the real audio clock, so it runs even when the emulated output is muted.
+    inst->nds->Music.Render((s16*)stream, len, inst->audioFreq, muted ? 0 : inst->audioVolume);
 }
 
 

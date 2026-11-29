@@ -403,6 +403,8 @@ void EmuThread::run()
             fastforward = enablefastforward;
             slowmo = enableslowmo;
             emuInstance->updateFastForwardMute(fastforward);
+            nds->Music.SetEnabled(emuInstance->getGlobalConfig().GetBool("MusicNormalSpeedFastForward"));
+            nds->Music.SetFastForward(fastforward);
 
             if (slowmo) emuInstance->curFPS = emuInstance->slowmoFPS;
             else if (fastforward) emuInstance->curFPS = emuInstance->fastForwardFPS;

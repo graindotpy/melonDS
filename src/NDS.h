@@ -30,6 +30,7 @@
 #include "NDSCart.h"
 #include "GBACart.h"
 #include "SPU.h"
+#include "MusicMirror.h"
 #include "Mic.h"
 #include "SPI.h"
 #include "RTC.h"
@@ -337,6 +338,7 @@ public: // TODO: Encapsulate the rest of these members
     GBACart::GBACartSlot GBACartSlot;
     melonDS::GPU GPU;
     melonDS::AREngine AREngine;
+    melonDS::MusicMirror Music;
 
     const u32 ARM7WRAMSize = 0x10000;
     u8* ARM7WRAM;
@@ -374,7 +376,7 @@ public: // TODO: Encapsulate the rest of these members
     [[nodiscard]] const NDSCart::CartCommon* GetNDSCart() const { return NDSCartSlot.GetCart(); }
     virtual void SetNDSCart(std::unique_ptr<NDSCart::CartCommon>&& cart);
     [[nodiscard]] bool CartInserted() const noexcept { return NDSCartSlot.GetCart() != nullptr; }
-    virtual std::unique_ptr<NDSCart::CartCommon> EjectCart() { return NDSCartSlot.EjectCart(); }
+    virtual std::unique_ptr<NDSCart::CartCommon> EjectCart() { Music.Reset(); return NDSCartSlot.EjectCart(); }
 
     [[nodiscard]] u8* GetNDSSave() { return NDSCartSlot.GetSaveMemory(); }
     [[nodiscard]] const u8* GetNDSSave() const { return NDSCartSlot.GetSaveMemory(); }

@@ -256,6 +256,17 @@ public:
     void SetOutputSampleRate(double rate);
     void SetOutputSkew(double skew);
 
+    // channels whose output is left out of the mix (bit per channel), used to
+    // silence music that MusicMirror is playing instead
+    void SetMuteMask(u16 mask) { MuteMask = mask; }
+    u16 GetMuteMask() const { return MuteMask; }
+    void GetChannelPosition(int ch, bool& enabled, s32& pos) const
+    {
+        enabled = (Channels[ch].Cnt & (1u<<31)) != 0;
+        pos = Channels[ch].Pos;
+    }
+    u8 GetChannelFormat(int ch) const { return (Channels[ch].Cnt >> 29) & 0x3; }
+
     u8 Read8(u32 addr);
     u16 Read16(u32 addr);
     u32 Read32(u32 addr);
@@ -283,6 +294,7 @@ private:
     Platform::Mutex* AudioLock;
 
     u16 Cnt = 0;
+    u16 MuteMask = 0;
     u8 MasterVolume = 0;
     u16 Bias = 0;
     bool ApplyBias = true;
