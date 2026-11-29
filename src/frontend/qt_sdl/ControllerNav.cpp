@@ -60,27 +60,46 @@ ControllerNav::ControllerNav(EmuInstance* inst, MainWindow* win)
     timer.start(kPollMs);
 }
 
+// The MainWindow a top-level widget belongs to (a dialog's parent chain).
+static MainWindow* owningMainWindow(QWidget* w)
+{
+    for (QWidget* p = w; p; p = p->parentWidget())
+        if (auto mw = qobject_cast<MainWindow*>(p))
+            return mw;
+    return nullptr;
+}
+
 bool ControllerNav::shouldNavigate() const
 {
     if (QGuiApplication::applicationState() != Qt::ApplicationActive)
         return false;
 
-    if (QApplication::activePopupWidget() || QApplication::activeModalWidget())
-        return true;
+    // an input-mapping button waiting for a press: the controller is being
+    // used to set a mapping, so B must not cancel it and L/R mustn't switch tabs
+    if (QWidget* f = QApplication::focusWidget())
+    {
+        if ((f->inherits("JoyMapButton") || f->inherits("KeyMapButton")) &&
+            static_cast<QAbstractButton*>(f)->isChecked())
+            return false;
+    }
 
-    QWidget* active = QApplication::activeWindow();
+    // every emulator window has its own navigator: each one handles its own
+    // window and the dialogs opened from it, so nothing is handled twice
+    QWidget* active = QApplication::activePopupWidget();
+    if (!active) active = QApplication::activeModalWidget();
+    if (!active) active = QApplication::activeWindow();
     if (!active)
         return false;
 
     if (active == window)
         return window->isOverlayActive();
 
-    // other emulator windows are for playing, not navigating
-    if (qobject_cast<MainWindow*>(active))
-        return false;
+    MainWindow* owner = owningMainWindow(active->window() == active ? active->parentWidget() : active);
+    if (owner == window)
+        return true;
 
-    // any other top-level window of ours: a settings dialog, etc.
-    return true;
+    // a window that doesn't belong to any emulator window: the first one takes it
+    return !owner && window->getWindowID() == 0 && window->getEmuInstance()->getInstanceID() == 0;
 }
 
 QWidget* ControllerNav::target() const

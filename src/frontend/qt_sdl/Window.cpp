@@ -672,6 +672,9 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         gameMenu->hide();
         connect(gameMenu, &GameMenu::closeRequested, this, &MainWindow::hideGameMenu);
         connect(gameMenu, &GameMenu::actionChosen, this, &MainWindow::onMenuActionChosen);
+
+        // every window gets controller navigation for its menu and dialogs
+        controllerNav = new ControllerNav(emuInstance, this);
         menubar->installEventFilter(this);
         applyMenuBarVisibility();
 
@@ -2460,8 +2463,6 @@ void MainWindow::createLibrary()
     connect(library, &GameLibrary::foldersChanged, this, &MainWindow::onLibraryFoldersChanged);
     connect(library, &GameLibrary::resumeRequested, this, &MainWindow::onLibraryResume);
     connect(library, &GameLibrary::menuRequested, this, &MainWindow::showGameMenu);
-
-    controllerNav = new ControllerNav(emuInstance, this);
 }
 
 void MainWindow::updateLibraryGeometry()
