@@ -77,6 +77,11 @@ public:
     void drawScreen();
 
     bool preloadROMs(QStringList file, QStringList gbafile, bool boot);
+
+    // Keeps a state of the running game for resuming it the next time it
+    // boots, and boots a ROM after doing so, offering to resume it.
+    void saveResumeState();
+    bool bootROMAndOfferResume(const QStringList& file, QString& errorstr);
     QStringList splitArchivePath(const QString& filename, bool useMemberSyntax);
 
     void onAppStateChanged(Qt::ApplicationState state);
@@ -203,6 +208,7 @@ private slots:
     void onChangeAudioSync(bool checked);
     void onChangeLocalAPI(bool checked);
     void onChangeDSOverclock(bool checked);
+    void onChangeResumeState(bool checked);
 
     void onTitleUpdate(QString title);
 
@@ -347,6 +353,7 @@ public:
     QAction* actAudioSync;
     QAction* actLocalAPI;
     QAction* actDSOverclock;
+    QAction* actResumeState;
 
     QAction* actAbout;
 };

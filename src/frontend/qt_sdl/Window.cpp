@@ -654,6 +654,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actDSOverclock = menu->addAction("Overclock DS CPU (less in-game slowdown)");
             actDSOverclock->setCheckable(true);
             connect(actDSOverclock, &QAction::triggered, this, &MainWindow::onChangeDSOverclock);
+
+            actResumeState = menu->addAction("Resume games where I left off");
+            actResumeState->setCheckable(true);
+            connect(actResumeState, &QAction::triggered, this, &MainWindow::onChangeResumeState);
         }
         {
             QMenu * menu = menubar->addMenu("Help");
@@ -797,6 +801,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         actAudioSync->setChecked(emuInstance->doAudioSync);
         actLocalAPI->setChecked(emuInstance->localAPIEnabled());
         actDSOverclock->setChecked(emuInstance->doARM9Overclock);
+        actResumeState->setChecked(globalCfg.GetBool("Saves.ResumeState"));
 
         if (emuInstance->instanceID > 0)
         {
@@ -848,7 +853,10 @@ void MainWindow::closeEvent(QCloseEvent* event)
     if (emuInstance)
     {
         if (windowID == 0)
+        {
+            saveResumeState();
             emuInstance->saveEnabledWindows();
+        }
         else
             saveEnabled(false);
     }
@@ -1047,7 +1055,7 @@ void MainWindow::dropEvent(QDropEvent* event)
     QString errorstr;
     if (isNdsRom)
     {
-        if (!emuThread->bootROM(file, errorstr))
+        if (!bootROMAndOfferResume(file, errorstr))
         {
             QMessageBox::critical(this, "melonDS", errorstr);
             return;
@@ -1160,7 +1168,7 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
     {
         if (boot)
         {
-            if (!emuThread->bootROM(file, errorstr))
+            if (!bootROMAndOfferResume(file, errorstr))
             {
                 QMessageBox::critical(this, "melonDS", errorstr);
                 return false;
@@ -1385,7 +1393,7 @@ void MainWindow::onOpenFile()
         return;
 
     QString errorstr;
-    if (!emuThread->bootROM(file, errorstr))
+    if (!bootROMAndOfferResume(file, errorstr))
     {
         QMessageBox::critical(this, "melonDS", errorstr);
         return;
@@ -1504,7 +1512,7 @@ bool MainWindow::bootROMPath(const QString& filename)
         return false;
 
     QString errorstr;
-    if (!emuThread->bootROM(file, errorstr))
+    if (!bootROMAndOfferResume(file, errorstr))
     {
         QMessageBox::critical(this, "melonDS", errorstr);
         return false;
@@ -1522,6 +1530,8 @@ void MainWindow::onBootFirmware()
 {
     if (!verifySetup())
         return;
+
+    saveResumeState();
 
     QString errorstr;
     if (!emuThread->bootFirmware(errorstr))
@@ -1549,6 +1559,7 @@ void MainWindow::onInsertCart()
 
 void MainWindow::onEjectCart()
 {
+    saveResumeState();
     emuThread->ejectCart(false);
     updateCartInserted(false);
 }
@@ -1742,6 +1753,7 @@ void MainWindow::onStop()
 {
     if (!emuThread->emuIsActive()) return;
 
+    saveResumeState();
     emuThread->emuStop(true);
 }
 
@@ -2218,6 +2230,78 @@ void MainWindow::onChangeDSOverclock(bool checked)
     {
         win->actDSOverclock->setChecked(checked);
     });
+}
+
+void MainWindow::onChangeResumeState(bool checked)
+{
+    globalCfg.SetBool("Saves.ResumeState", checked);
+    Config::Save();
+    emuInstance->doOnAllWindows([=](MainWindow* win)
+    {
+        win->actResumeState->setChecked(checked);
+    });
+}
+
+void MainWindow::saveResumeState()
+{
+    if (!globalCfg.GetBool("Saves.ResumeState")) return;
+    if (!emuThread->emuIsActive() || !emuInstance->cartInserted()) return;
+
+    QString filename = QString::fromStdString(emuInstance->getResumeStateName());
+    if (!emuThread->saveState(filename))
+        Platform::Log(Platform::LogLevel::Warn, "Failed to save the resume state to %s\n", filename.toUtf8().constData());
+}
+
+bool MainWindow::bootROMAndOfferResume(const QStringList& file, QString& errorstr)
+{
+    // Booting replaces whatever game is running, so keep its place first
+    saveResumeState();
+
+    if (!emuThread->bootROM(file, errorstr))
+        return false;
+
+    if (!globalCfg.GetBool("Saves.ResumeState") || !emuInstance->cartInserted())
+        return true;
+
+    QString statename = QString::fromStdString(emuInstance->getResumeStateName());
+    QFileInfo state(statename);
+    if (!state.exists())
+        return true;
+
+    // A resume state carries its own copy of the in-game save, and loading it
+    // writes that copy over the save file. If the save file was written well
+    // after the state (the game was played without it, or elsewhere), the
+    // state is out of date, so don't offer it.
+    for (SaveManager* save : {emuInstance->ndsSave.get(), emuInstance->gbaSave.get()})
+    {
+        if (!save) continue;
+        QFileInfo sav(QString::fromStdString(save->GetPath()));
+        if (sav.exists() && sav.lastModified() > state.lastModified().addSecs(60))
+        {
+            emuInstance->osdAddMessage(0, "Not resuming: the save file is newer than where you left off");
+            return true;
+        }
+    }
+
+    emuThread->emuPause();
+    QMessageBox::StandardButton res = QMessageBox::question(this, "melonDS",
+        QString("Resume where you left off?\n\nLast played %1.")
+            .arg(QLocale().toString(state.lastModified(), QLocale::ShortFormat)),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+
+    if (res == QMessageBox::Yes)
+    {
+        if (emuThread->loadState(statename))
+        {
+            emuInstance->osdAddMessage(0, "Resumed where you left off");
+            actUndoStateLoad->setEnabled(true);
+        }
+        else
+            emuInstance->osdAddMessage(0xFFA0A0, "Could not resume where you left off");
+    }
+    emuThread->emuUnpause();
+
+    return true;
 }
 
 void MainWindow::onTitleUpdate(QString title)

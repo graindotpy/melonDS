@@ -19,14 +19,31 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <algorithm>
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <QSaveFile>
+
 #include "SaveManager.h"
 #include "Platform.h"
 
 using namespace melonDS;
 using namespace melonDS::Platform;
 
-SaveManager::SaveManager(const std::string& path) : QThread()
+// How often a save that keeps being written gets backed up again
+static constexpr double kBackupInterval = 30 * 60;
+
+SaveManager::SaveManager(const std::string& path, int maxBackups) : QThread()
 {
+    MaxBackups = maxBackups;
+    // The first write of a session always backs up what was there before
+    BackupPending = true;
+    TimeAtLastBackup = 0;
+
     SecondaryBuffer = nullptr;
     SecondaryBufferLength = 0;
     SecondaryBufferLock = new QMutex();
@@ -179,12 +196,21 @@ void SaveManager::FlushSecondaryBuffer(u8* dst, u32 dstLength)
     }
     else
     {
-        FileHandle* f = Platform::OpenFile(Path, FileMode::Write);
-        if (f)
+        if (MaxBackups > 0 && (BackupPending || difftime(time(nullptr), TimeAtLastBackup) >= kBackupInterval))
+            BackupFile();
+
+        // Write to a temporary file and swap it in, so a crash or power cut
+        // part way through leaves the old save intact instead of a broken one.
+        QSaveFile f(QString::fromStdString(Path));
+        if (f.open(QIODevice::WriteOnly)
+            && f.write((const char*)SecondaryBuffer.get(), SecondaryBufferLength) == SecondaryBufferLength
+            && f.commit())
         {
-            FileWrite(SecondaryBuffer.get(), SecondaryBufferLength, 1, f);
             Log(LogLevel::Info, "SaveManager: Wrote %u bytes to %s\n", SecondaryBufferLength, Path.c_str());
-            CloseFile(f);
+        }
+        else
+        {
+            Log(LogLevel::Error, "SaveManager: Failed to write %s: %s\n", Path.c_str(), f.errorString().toUtf8().constData());
         }
     }
     PreviousFlushVersion = FlushVersion;
@@ -195,4 +221,64 @@ void SaveManager::FlushSecondaryBuffer(u8* dst, u32 dstLength)
 bool SaveManager::NeedsFlush()
 {
     return FlushVersion != PreviousFlushVersion;
+}
+
+// Copies the file on disk to backups/<name> <date time>.<ext> beside it, and
+// deletes the oldest copies beyond MaxBackups. Called with the lock held.
+void SaveManager::BackupFile()
+{
+    BackupPending = false;
+    TimeAtLastBackup = time(nullptr);
+
+    QFileInfo info(QString::fromStdString(Path));
+    if (!info.exists() || info.size() == 0) return;
+
+    QDir dir = info.dir();
+    if (!dir.mkpath("backups") || !dir.cd("backups"))
+    {
+        Log(LogLevel::Warn, "SaveManager: Could not make a backups folder beside %s\n", Path.c_str());
+        return;
+    }
+
+    // "Game.sav" becomes "Game 2026-11-29 12-38-00.sav". The date sorts by name.
+    QString base = info.completeBaseName() + " ";
+    QString ext = info.suffix().isEmpty() ? QString() : "." + info.suffix();
+    // Match the name literally: ROM names often hold wildcard characters, as in
+    // "Game (USA) [!]", and a name filter would pick up other games' backups.
+    QRegularExpression pattern("^" + QRegularExpression::escape(base)
+                               + "\\d{4}-\\d{2}-\\d{2} \\d{2}-\\d{2}-\\d{2}"
+                               + QRegularExpression::escape(ext) + "$");
+    QStringList existing;
+    for (const QString& file : dir.entryList(QDir::Files, QDir::Name))
+        if (pattern.match(file).hasMatch())
+            existing.append(file);
+
+    QFile current(info.absoluteFilePath());
+    if (!current.open(QIODevice::ReadOnly)) return;
+    QByteArray data = current.readAll();
+    current.close();
+
+    // Nothing changed since the newest backup, so don't add another copy
+    if (!existing.isEmpty())
+    {
+        QFile newest(dir.filePath(existing.last()));
+        if (newest.open(QIODevice::ReadOnly) && newest.readAll() == data)
+            return;
+    }
+
+    QString name = base + QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss") + ext;
+    QSaveFile out(dir.filePath(name));
+    if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size() || !out.commit())
+    {
+        Log(LogLevel::Warn, "SaveManager: Could not back up %s\n", Path.c_str());
+        return;
+    }
+    Log(LogLevel::Info, "SaveManager: Backed up %s to %s\n", Path.c_str(), dir.filePath(name).toUtf8().constData());
+
+    if (!existing.contains(name)) existing.append(name);
+    while (existing.size() > MaxBackups)
+    {
+        dir.remove(existing.first());
+        existing.removeFirst();
+    }
 }
