@@ -4,10 +4,13 @@ on:
   push:
     branches:
       - master
-      - ci/*
-  pull_request:
-    branches:
-      - master
+  workflow_dispatch:
+
+# If several PRs are merged in quick succession, cancel the older in-progress
+# build so only the build for the newest master commit finishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   MELONDS_GIT_BRANCH: ${{ github.ref }}
