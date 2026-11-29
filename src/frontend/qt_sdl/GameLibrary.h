@@ -52,6 +52,11 @@ struct GameEntry
 // needs, so it is cheap enough to run over a whole folder.
 bool readGameEntry(const QString& path, GameEntry& out);
 
+namespace melonDS { struct NDSBanner; }
+
+// Fills icon/title/publisher from an already loaded banner (may be null).
+void gameEntryFromBanner(const melonDS::NDSBanner* banner, GameEntry& out);
+
 class GameCardDelegate : public QStyledItemDelegate
 {
     Q_OBJECT
@@ -99,6 +104,7 @@ signals:
     void openFileRequested();
     void folderChanged(const QString& folder);
     void resumeRequested();
+    void menuRequested();
 
 public slots:
     void refresh();

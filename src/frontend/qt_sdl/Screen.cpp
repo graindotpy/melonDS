@@ -253,6 +253,12 @@ void ScreenPanel::resizeEvent(QResizeEvent* event)
 void ScreenPanel::mousePressEvent(QMouseEvent* event)
 {
     event->accept();
+    if (event->button() == Qt::RightButton && mainWindow)
+    {
+        // right-click anywhere on the screens opens the in-game menu
+        mainWindow->toggleGameMenu();
+        return;
+    }
     if (!emuInstance->emuIsActive()) { touching = false; return; }
     if (event->button() != Qt::LeftButton) return;
 

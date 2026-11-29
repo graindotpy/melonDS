@@ -61,6 +61,7 @@ enum
     HK_GuitarGripRed,
     HK_GuitarGripYellow,
     HK_GuitarGripBlue,
+    HK_Menu,
     HK_MAX
 };
 
@@ -165,6 +166,11 @@ public:
     void setJoystick(int id);
     int getJoystickID() { return joystickID; }
     SDL_Joystick* getJoystick() { return joystick; }
+
+    // Polls the controller from the UI thread for menu navigation. Returns
+    // the held DS buttons (bit i = buttonNames[i]), using the player's own
+    // DS button mapping.
+    melonDS::u32 pollMenuButtons();
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
 
     void touchScreen(int x, int y);
