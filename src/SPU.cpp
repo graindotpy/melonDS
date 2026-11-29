@@ -869,26 +869,36 @@ void SPU::Mix(u32 spucycles)
         s32 ch3 = Channels[3].DoRun(spucycles);
 
         // TODO: addition from capture registers
-        if (!(MuteMask & (1<<0))) Channels[0].PanOutput(ch0, left, right);
-        if (!(MuteMask & (1<<2))) Channels[2].PanOutput(ch2, left, right);
+        // Channels in MuteMask (music the frontend plays itself) are left out of what we
+        // output, but sound capture still sees the full mix, as the game expects.
+        s32 mutedleft = 0, mutedright = 0;
+        auto pan = [&](int i, s32 in)
+        {
+            if (MuteMask & (1<<i)) Channels[i].PanOutput(in, mutedleft, mutedright);
+            else Channels[i].PanOutput(in, left, right);
+        };
 
-        if (!(Cnt & (1<<12)) && !(MuteMask & (1<<1))) Channels[1].PanOutput(ch1, left, right);
-        if (!(Cnt & (1<<13)) && !(MuteMask & (1<<3))) Channels[3].PanOutput(ch3, left, right);
+        pan(0, ch0);
+        pan(2, ch2);
+
+        if (!(Cnt & (1<<12))) pan(1, ch1);
+        if (!(Cnt & (1<<13))) pan(3, ch3);
 
         for (int i = 4; i < 16; i++)
         {
-            SPUChannel* chan = &Channels[i];
-
-            s32 channel = chan->DoRun(spucycles);
-            if (!(MuteMask & (1<<i))) chan->PanOutput(channel, left, right);
+            s32 channel = Channels[i].DoRun(spucycles);
+            pan(i, channel);
         }
+
+        s32 captureleft = left + mutedleft;
+        s32 captureright = right + mutedright;
 
         // sound capture
         // TODO: other sound capture sources, along with their bugs
 
         if (Capture[0].Cnt & (1<<7))
         {
-            s32 val = left;
+            s32 val = captureleft;
 
             val >>= 8;
             if      (val < -0x8000) val = -0x8000;
@@ -899,7 +909,7 @@ void SPU::Mix(u32 spucycles)
 
         if (Capture[1].Cnt & (1<<7))
         {
-            s32 val = right;
+            s32 val = captureright;
 
             val >>= 8;
             if      (val < -0x8000) val = -0x8000;

@@ -238,6 +238,7 @@ private:
     u32 WorkOffset = 0;
     u32 WorkAddr = 0;
     u32 SharedWorkAddr = 0;
+    u32 DriverSearchWait = 0;   // frames until we look for the work area again
 
     // main RAM access
     u8 Read8(u32 addr) const;

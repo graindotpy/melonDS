@@ -292,6 +292,7 @@ void MusicMirror::Reset()
     SDATScanned = false;
     SeqFiles.clear();
     WorkMem = nullptr;
+    DriverSearchWait = 0;
     SharedWorkAddr = 0;
     MasterVolume = 127;
     NDS.SPU.SetMuteMask(0);
@@ -1216,6 +1217,19 @@ void MusicMirror::UpdateMuteMask()
     {
         u16 music = 0, other = 0;
         bool haveWork = CheckDriverWork();
+
+        // If fast-forward started before the game's sound driver was set up, the first
+        // search failed. Look again now and then, so muting can use the driver's state.
+        if (!haveWork)
+        {
+            if (DriverSearchWait == 0)
+            {
+                haveWork = FindDriverWork();
+                DriverSearchWait = 30;
+            }
+            else
+                DriverSearchWait--;
+        }
 
         if (haveWork)
         {
