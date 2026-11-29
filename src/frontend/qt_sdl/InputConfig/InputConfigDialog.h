@@ -52,6 +52,7 @@ static_assert(hk_addons.size() == hk_addons_labels.size());
 
 static constexpr std::initializer_list<int> hk_general =
 {
+    HK_Menu,
     HK_Pause,
     HK_Reset,
     HK_FrameStep,
@@ -68,11 +69,16 @@ static constexpr std::initializer_list<int> hk_general =
     HK_PowerButton,
     HK_VolumeUp,
     HK_VolumeDown,
-    HK_AudioMuteToggle
+    HK_AudioMuteToggle,
+    HK_TurboA,
+    HK_TurboB,
+    HK_TurboX,
+    HK_TurboY
 };
 
 static constexpr std::initializer_list<const char*> hk_general_labels =
 {
+    "Open menu",
     "Pause/resume",
     "Reset",
     "Frame step",
@@ -89,7 +95,11 @@ static constexpr std::initializer_list<const char*> hk_general_labels =
     "DSi Power button",
     "DSi Volume up",
     "DSi Volume down",
-    "Toggle audio mute"
+    "Toggle audio mute",
+    "Turbo A (hold)",
+    "Turbo B (hold)",
+    "Turbo X (hold)",
+    "Turbo Y (hold)"
 };
 
 static_assert(hk_general.size() == hk_general_labels.size());

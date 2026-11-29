@@ -154,6 +154,7 @@ signals:
     void autoScreenSizingChange(int sizing);
 
     void windowFullscreenToggle();
+    void windowMenuToggle();
 
     void swapScreensToggle();
     void screenEmphasisToggle();

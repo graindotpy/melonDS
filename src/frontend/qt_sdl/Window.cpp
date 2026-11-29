@@ -74,6 +74,9 @@
 #include "CameraManager.h"
 #include "Window.h"
 #include "AboutDialog.h"
+#include "GameLibrary.h"
+#include "GameMenu.h"
+#include "ControllerNav.h"
 
 using namespace melonDS;
 
@@ -242,6 +245,17 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         {
             QMenu * menu = menubar->addMenu("File");
 
+            actLibrary = menu->addAction("Game library");
+            actLibrary->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
+            connect(actLibrary, &QAction::triggered, this, &MainWindow::onOpenLibrary);
+
+            actLibraryOnStartup = menu->addAction("Show library on startup");
+            actLibraryOnStartup->setCheckable(true);
+            actLibraryOnStartup->setChecked(globalCfg.GetBool("Library.ShowOnStartup"));
+            connect(actLibraryOnStartup, &QAction::triggered, this, &MainWindow::onChangeLibraryOnStartup);
+
+            menu->addSeparator();
+
             actOpenROM = menu->addAction("Open ROM...");
             connect(actOpenROM, &QAction::triggered, this, &MainWindow::onOpenFile);
             actOpenROM->setShortcut(QKeySequence(QKeySequence::StandardKey::Open));
@@ -366,6 +380,8 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             QMenu * menu = menubar->addMenu("System");
 
             actPause = menu->addAction("Pause");
+            // the in-game menu pauses by itself and has "Resume game"
+            actPause->setProperty(GameMenu::kHideProperty, true);
             actPause->setCheckable(true);
             connect(actPause, &QAction::triggered, this, &MainWindow::onPause);
 
@@ -574,6 +590,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actShowOSD = menu->addAction("Show OSD");
             actShowOSD->setCheckable(true);
             connect(actShowOSD, &QAction::triggered, this, &MainWindow::onChangeShowOSD);
+
+            actShowMenuBar = menu->addAction("Show menu bar");
+            actShowMenuBar->setCheckable(true);
+            actShowMenuBar->setChecked(globalCfg.GetBool("UI.ShowMenuBar"));
+            connect(actShowMenuBar, &QAction::triggered, this, &MainWindow::onChangeShowMenuBar);
         }
         {
             QMenu * menu = menubar->addMenu("Config");
@@ -633,6 +654,10 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
             actDSOverclock = menu->addAction("Overclock DS CPU (less in-game slowdown)");
             actDSOverclock->setCheckable(true);
             connect(actDSOverclock, &QAction::triggered, this, &MainWindow::onChangeDSOverclock);
+
+            actResumeState = menu->addAction("Resume games where I left off");
+            actResumeState->setCheckable(true);
+            connect(actResumeState, &QAction::triggered, this, &MainWindow::onChangeResumeState);
         }
         {
             QMenu * menu = menubar->addMenu("Help");
@@ -645,6 +670,17 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         }
 
         setMenuBar(menubar);
+
+        // the in-game menu mirrors the menu bar, which is hidden by default
+        gameMenu = new GameMenu(menubar, this);
+        gameMenu->hide();
+        connect(gameMenu, &GameMenu::closeRequested, this, &MainWindow::hideGameMenu);
+        connect(gameMenu, &GameMenu::actionChosen, this, &MainWindow::onMenuActionChosen);
+
+        // every window gets controller navigation for its menu and dialogs
+        controllerNav = new ControllerNav(emuInstance, this);
+        menubar->installEventFilter(this);
+        applyMenuBarVisibility();
 
         if (localCfg.GetString("Firmware.Username") == "Arisotura")
             actMPNewInstance->setText("Fart");
@@ -671,6 +707,27 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
     panel = nullptr;
     createScreenPanel();
+
+    // only the first window of the first instance gets a home screen; extra
+    // windows and multiplayer instances just mirror/run their own game
+    if (hasMenu && windowID == 0 && emuInstance->getInstanceID() == 0)
+    {
+        createLibrary();
+        if (globalCfg.GetBool("Library.ShowOnStartup"))
+        {
+            // the default window is sized for one DS screen at 1x, which is
+            // too small to browse a library in
+            QSize min(880, 620);
+            if (!isMaximized() && (width() < min.width() || height() < min.height()))
+                resize(std::max(width(), min.width()), std::max(height(), min.height()));
+            showLibrary();
+        }
+    }
+    else if (hasMenu)
+    {
+        actLibrary->setEnabled(false);
+        actLibraryOnStartup->setEnabled(false);
+    }
 
     if (hasMenu)
     {
@@ -744,6 +801,7 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         actAudioSync->setChecked(emuInstance->doAudioSync);
         actLocalAPI->setChecked(emuInstance->localAPIEnabled());
         actDSOverclock->setChecked(emuInstance->doARM9Overclock);
+        actResumeState->setChecked(globalCfg.GetBool("Saves.ResumeState"));
 
         if (emuInstance->instanceID > 0)
         {
@@ -795,7 +853,10 @@ void MainWindow::closeEvent(QCloseEvent* event)
     if (emuInstance)
     {
         if (windowID == 0)
+        {
+            saveResumeState();
             emuInstance->saveEnabledWindows();
+        }
         else
             saveEnabled(false);
     }
@@ -930,6 +991,9 @@ void MainWindow::releaseGL()
 void MainWindow::drawScreen()
 {
     if (!panel) return;
+    // the panel is hidden under the library; drawing (and swapping) a hidden
+    // GL surface can block on some platforms
+    if (overlayActive) return;
     return panel->drawScreen();
 }
 
@@ -991,7 +1055,7 @@ void MainWindow::dropEvent(QDropEvent* event)
     QString errorstr;
     if (isNdsRom)
     {
-        if (!emuThread->bootROM(file, errorstr))
+        if (!bootROMAndOfferResume(file, errorstr))
         {
             QMessageBox::critical(this, "melonDS", errorstr);
             return;
@@ -1057,7 +1121,8 @@ void MainWindow::onAppStateChanged(Qt::ApplicationState state)
     }
     else if (state == Qt::ApplicationActive)
     {
-        if (pauseOnLostFocus && !pausedManually)
+        // the library/menu hold their own pause while open: don't release it
+        if (pauseOnLostFocus && !pausedManually && !overlayActive)
             emuThread->emuUnpause();
     }
 }
@@ -1103,7 +1168,7 @@ bool MainWindow::preloadROMs(QStringList file, QStringList gbafile, bool boot)
     {
         if (boot)
         {
-            if (!emuThread->bootROM(file, errorstr))
+            if (!bootROMAndOfferResume(file, errorstr))
             {
                 QMessageBox::critical(this, "melonDS", errorstr);
                 return false;
@@ -1328,7 +1393,7 @@ void MainWindow::onOpenFile()
         return;
 
     QString errorstr;
-    if (!emuThread->bootROM(file, errorstr))
+    if (!bootROMAndOfferResume(file, errorstr))
     {
         QMessageBox::critical(this, "melonDS", errorstr);
         return;
@@ -1408,6 +1473,9 @@ void MainWindow::loadRecentFilesMenu(bool loadcfg)
 
     if (recentFileList.empty())
         actClearRecentList->setEnabled(false);
+
+    if (library)
+        library->setRecent(recentFileList);
 }
 
 void MainWindow::updateRecentFilesMenu()
@@ -1431,20 +1499,23 @@ void MainWindow::updateRecentFilesMenu()
 void MainWindow::onClickRecentFile()
 {
     QAction *act = (QAction *)sender();
-    QString filename = act->data().toString();
+    bootROMPath(act->data().toString());
+}
 
+bool MainWindow::bootROMPath(const QString& filename)
+{
     if (!verifySetup())
-        return;
+        return false;
 
     const QStringList file = splitArchivePath(filename, true);
     if (file.isEmpty())
-        return;
+        return false;
 
     QString errorstr;
-    if (!emuThread->bootROM(file, errorstr))
+    if (!bootROMAndOfferResume(file, errorstr))
     {
         QMessageBox::critical(this, "melonDS", errorstr);
-        return;
+        return false;
     }
 
     recentFileList.removeAll(filename);
@@ -1452,12 +1523,15 @@ void MainWindow::onClickRecentFile()
     updateRecentFilesMenu();
 
     updateCartInserted(false);
+    return true;
 }
 
 void MainWindow::onBootFirmware()
 {
     if (!verifySetup())
         return;
+
+    saveResumeState();
 
     QString errorstr;
     if (!emuThread->bootFirmware(errorstr))
@@ -1485,6 +1559,7 @@ void MainWindow::onInsertCart()
 
 void MainWindow::onEjectCart()
 {
+    saveResumeState();
     emuThread->ejectCart(false);
     updateCartInserted(false);
 }
@@ -1678,6 +1753,7 @@ void MainWindow::onStop()
 {
     if (!emuThread->emuIsActive()) return;
 
+    saveResumeState();
     emuThread->emuStop(true);
 }
 
@@ -2156,6 +2232,78 @@ void MainWindow::onChangeDSOverclock(bool checked)
     });
 }
 
+void MainWindow::onChangeResumeState(bool checked)
+{
+    globalCfg.SetBool("Saves.ResumeState", checked);
+    Config::Save();
+    emuInstance->doOnAllWindows([=](MainWindow* win)
+    {
+        win->actResumeState->setChecked(checked);
+    });
+}
+
+void MainWindow::saveResumeState()
+{
+    if (!globalCfg.GetBool("Saves.ResumeState")) return;
+    if (!emuThread->emuIsActive() || !emuInstance->cartInserted()) return;
+
+    QString filename = QString::fromStdString(emuInstance->getResumeStateName());
+    if (!emuThread->saveState(filename))
+        Platform::Log(Platform::LogLevel::Warn, "Failed to save the resume state to %s\n", filename.toUtf8().constData());
+}
+
+bool MainWindow::bootROMAndOfferResume(const QStringList& file, QString& errorstr)
+{
+    // Booting replaces whatever game is running, so keep its place first
+    saveResumeState();
+
+    if (!emuThread->bootROM(file, errorstr))
+        return false;
+
+    if (!globalCfg.GetBool("Saves.ResumeState") || !emuInstance->cartInserted())
+        return true;
+
+    QString statename = QString::fromStdString(emuInstance->getResumeStateName());
+    QFileInfo state(statename);
+    if (!state.exists())
+        return true;
+
+    // A resume state carries its own copy of the in-game save, and loading it
+    // writes that copy over the save file. If the save file was written well
+    // after the state (the game was played without it, or elsewhere), the
+    // state is out of date, so don't offer it.
+    for (SaveManager* save : {emuInstance->ndsSave.get(), emuInstance->gbaSave.get()})
+    {
+        if (!save) continue;
+        QFileInfo sav(QString::fromStdString(save->GetPath()));
+        if (sav.exists() && sav.lastModified() > state.lastModified().addSecs(60))
+        {
+            emuInstance->osdAddMessage(0, "Not resuming: the save file is newer than where you left off");
+            return true;
+        }
+    }
+
+    emuThread->emuPause();
+    QMessageBox::StandardButton res = QMessageBox::question(this, "melonDS",
+        QString("Resume where you left off?\n\nLast played %1.")
+            .arg(QLocale().toString(state.lastModified(), QLocale::ShortFormat)),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+
+    if (res == QMessageBox::Yes)
+    {
+        if (emuThread->loadState(statename))
+        {
+            emuInstance->osdAddMessage(0, "Resumed where you left off");
+            actUndoStateLoad->setEnabled(true);
+        }
+        else
+            emuInstance->osdAddMessage(0xFFA0A0, "Could not resume where you left off");
+    }
+    emuThread->emuUnpause();
+
+    return true;
+}
+
 void MainWindow::onTitleUpdate(QString title)
 {
     if (!emuInstance) return;
@@ -2189,17 +2337,12 @@ void MainWindow::toggleFullscreen()
     if (!isFullScreen())
     {
         showFullScreen();
-        if (hasMenu)
-            menuBar()->setFixedHeight(0); // Don't use hide() as menubar actions stop working
+        applyMenuBarVisibility();
     }
     else
     {
         showNormal();
-        if (hasMenu)
-        {
-            int menuBarHeight = menuBar()->sizeHint().height();
-            menuBar()->setFixedHeight(menuBarHeight);
-        }
+        applyMenuBarVisibility();
     }
 }
 
@@ -2232,6 +2375,20 @@ void MainWindow::onScreenEmphasisToggled()
 
 void MainWindow::onEmuStart()
 {
+    // with the menu bar hidden, say once how to get to the menu
+    static bool menuHintShown = false;
+    if (gameMenu && !menuHintShown && !globalCfg.GetBool("UI.ShowMenuBar"))
+    {
+        menuHintShown = true;
+        emuInstance->osdAddMessage(0, "Menu: Esc, right-click, or Select+Start");
+    }
+
+    // starting a game resets the emu thread's pause stack
+    overlayPaused = false;
+    libraryShown = false;
+    menuShown = false;
+    updateOverlays();
+
     if (!hasMenu) return;
 
     for (int i = 1; i < 9; i++)
@@ -2257,6 +2414,12 @@ void MainWindow::onEmuStart()
 
 void MainWindow::onEmuStop()
 {
+    // back to the home screen when a game is stopped
+    overlayPaused = false;
+    menuShown = false;
+    if (library) libraryShown = true;
+    updateOverlays();
+
     if (!hasMenu) return;
 
     for (int i = 0; i < 9; i++)
@@ -2351,4 +2514,302 @@ void MainWindow::onUpdateVideoSettings(bool glchange)
     {
         emuThread->emuUnpause();
     }
+}
+
+// ---- game library and in-game menu ------------------------------------------
+
+void MainWindow::createLibrary()
+{
+    library = new GameLibrary(this);
+    library->hide();
+
+    QStringList folders;
+    Config::Array cfgFolders = globalCfg.GetArray("Library.Folders");
+    for (size_t i = 0; i < cfgFolders.Size(); i++)
+    {
+        QString f = cfgFolders.GetQString(i);
+        if (!f.isEmpty()) folders.append(f);
+    }
+    if (folders.isEmpty())
+    {
+        // older single-folder setting, or first run: a good guess
+        QString folder = globalCfg.GetQString("Library.Folder");
+        if (folder.isEmpty())
+            folder = globalCfg.GetQString("LastROMFolder");
+        if (!folder.isEmpty())
+            folders.append(folder);
+    }
+    library->setRecent(recentFileList);
+    library->setFolders(folders);
+
+    connect(library, &GameLibrary::launchRequested, this, &MainWindow::onLibraryLaunch);
+    connect(library, &GameLibrary::openFileRequested, this, &MainWindow::onOpenFile);
+    connect(library, &GameLibrary::foldersChanged, this, &MainWindow::onLibraryFoldersChanged);
+    connect(library, &GameLibrary::resumeRequested, this, &MainWindow::onLibraryResume);
+    connect(library, &GameLibrary::menuRequested, this, &MainWindow::showGameMenu);
+}
+
+void MainWindow::updateLibraryGeometry()
+{
+    int top = 0;
+    if (hasMenu && menuBar() && !menuBar()->isNativeMenuBar() && menuBar()->isVisible())
+        top = menuBar()->height();
+    QRect r(0, top, width(), height() - top);
+    if (library) library->setGeometry(r);
+    if (gameMenu) gameMenu->setGeometry(r);
+}
+
+void MainWindow::updateOverlays()
+{
+    bool lib = library && libraryShown;
+    bool menu = gameMenu && menuShown;
+    bool any = lib || menu;
+
+    // hide the panel *after* raising the flag that stops drawScreen
+    if (any && !overlayActive)
+    {
+        overlayActive = true;
+        // the overlay gets the key releases from now on: don't leave keys
+        // (like the menu hotkey that opened it) stuck down for the game
+        emuInstance->keyReleaseAll();
+    }
+
+    updateLibraryGeometry();
+
+    if (library)
+    {
+        if (lib) library->setResumeAvailable(emuThread->emuIsActive());
+        library->setVisible(lib);
+    }
+    if (gameMenu)
+    {
+        gameMenu->setVisible(menu);
+        if (menu) gameMenu->raise();
+    }
+    if (panel) panel->setVisible(!any);
+
+    if (menu) gameMenu->setFocus();
+    else if (lib) library->focusGrid();
+    else if (panel && panel->focusPolicy() != Qt::NoFocus) panel->setFocus();
+    else setFocus(); // the software panel takes no focus: keys go to the window
+
+    if (!any) overlayActive = false;
+}
+
+void MainWindow::acquireOverlayPause()
+{
+    if (!overlayPaused && emuThread->emuIsActive())
+    {
+        emuThread->emuPause();
+        overlayPaused = true;
+    }
+}
+
+void MainWindow::releaseOverlayPause(int attempt)
+{
+    if (!overlayPaused || overlayActive) return;
+
+    // don't hand the button that closed the menu to the game: wait (up to
+    // about a second) for the controller to be let go
+    if (controllerNav && controllerNav->anyHeld() && attempt < 60)
+    {
+        QTimer::singleShot(16, this, [this, attempt]() { releaseOverlayPause(attempt + 1); });
+        return;
+    }
+
+    overlayPaused = false;
+    emuThread->emuUnpause();
+}
+
+void MainWindow::showLibrary()
+{
+    if (!library) return;
+    libraryShown = true;
+    updateOverlays();
+}
+
+void MainWindow::hideLibrary()
+{
+    if (!library || !libraryShown) return;
+    libraryShown = false;
+    updateOverlays();
+}
+
+void MainWindow::onOpenLibrary()
+{
+    if (!library) return;
+
+    if (libraryShown && !menuShown)
+    {
+        // toggles back to the game if one is running
+        if (emuThread->emuIsActive())
+            onLibraryResume();
+        return;
+    }
+
+    acquireOverlayPause();
+    menuShown = false;
+    libraryShown = true;
+    updateOverlays();
+}
+
+void MainWindow::onLibraryLaunch(const QString& filename)
+{
+    // the overlays are hidden by onEmuStart once the game is actually running
+    bootROMPath(filename);
+}
+
+void MainWindow::onLibraryFoldersChanged(const QStringList& folders)
+{
+    Config::Array cfgFolders = globalCfg.GetArray("Library.Folders");
+    cfgFolders.Clear();
+    for (int i = 0; i < folders.size(); i++)
+        cfgFolders.SetQString(i, folders[i]);
+    // superseded by Library.Folders
+    globalCfg.SetQString("Library.Folder", QString());
+    Config::Save();
+}
+
+void MainWindow::onLibraryResume()
+{
+    if (!emuThread->emuIsActive()) return;
+
+    libraryShown = false;
+    menuShown = false;
+    updateOverlays();
+
+    // releases only our own pause; a manual pause stays on the stack and
+    // keeps the game paused by itself
+    releaseOverlayPause();
+}
+
+void MainWindow::onChangeLibraryOnStartup(bool checked)
+{
+    globalCfg.SetBool("Library.ShowOnStartup", checked);
+    Config::Save();
+}
+
+void MainWindow::showGameMenu()
+{
+    if (!gameMenu || menuShown) return;
+
+    bool inGame = emuThread->emuIsActive();
+    QPixmap icon;
+    QString title, subtitle;
+    if (inGame)
+    {
+        auto cart = emuInstance->getNDS()->NDSCartSlot.GetCart();
+        if (cart)
+        {
+            GameEntry entry;
+            gameEntryFromBanner(cart->Banner(), entry);
+            if (!entry.icon.isNull()) icon = QPixmap::fromImage(entry.icon);
+            title = entry.title;
+            subtitle = entry.publisher;
+        }
+        if (title.isEmpty())
+            title = emuInstance->cartLabel();
+    }
+    else
+    {
+        subtitle = "No game running";
+    }
+
+    gameMenu->setContext(inGame && !libraryShown, icon, title, subtitle);
+    gameMenu->open();
+
+    acquireOverlayPause();
+    menuShown = true;
+    updateOverlays();
+}
+
+void MainWindow::hideGameMenu()
+{
+    if (!gameMenu || !menuShown) return;
+
+    menuShown = false;
+    updateOverlays();
+    if (!libraryShown)
+        releaseOverlayPause();
+}
+
+void MainWindow::toggleGameMenu()
+{
+    if (menuShown) hideGameMenu();
+    else showGameMenu();
+}
+
+void MainWindow::onMenuHotkey()
+{
+    // the hotkey is broadcast to every window of the instance: only the one
+    // the player is looking at reacts, and never under a dialog
+    if (!gameMenu || !isActiveWindow()) return;
+    if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
+
+    toggleGameMenu();
+}
+
+void MainWindow::onMenuActionChosen(QAction* action)
+{
+    if (action == actLibrary && library)
+    {
+        // straight to the library, keeping the game paused
+        menuShown = false;
+        libraryShown = true;
+        updateOverlays();
+        return;
+    }
+
+    hideGameMenu();
+    // run it once the menu is gone, so dialogs open over the game
+    QTimer::singleShot(0, action, &QAction::trigger);
+}
+
+void MainWindow::onChangeShowMenuBar(bool checked)
+{
+    globalCfg.SetBool("UI.ShowMenuBar", checked);
+    Config::Save();
+
+    applyMenuBarVisibility();
+    for (auto child : findChildren<MainWindow*>(nullptr))
+        child->applyMenuBarVisibility();
+}
+
+void MainWindow::applyMenuBarVisibility()
+{
+    if (!hasMenu || !menuBar()) return;
+
+    bool show = globalCfg.GetBool("UI.ShowMenuBar") && !isFullScreen();
+    if (actShowMenuBar) actShowMenuBar->setChecked(globalCfg.GetBool("UI.ShowMenuBar"));
+
+    // don't use hide(): the menu bar's shortcuts stop working
+    if (show)
+        menuBar()->setFixedHeight(menuBar()->sizeHint().height());
+    else
+        menuBar()->setFixedHeight(0);
+    updateLibraryGeometry();
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    updateLibraryGeometry();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (hasMenu && watched == menuBar())
+    {
+        switch (event->type())
+        {
+        case QEvent::Resize:
+        case QEvent::Show:
+        case QEvent::Hide:
+            updateLibraryGeometry();
+            break;
+        default:
+            break;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }

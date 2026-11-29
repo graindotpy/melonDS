@@ -49,6 +49,7 @@ toml::value RootTable;
 DefaultList<int> DefaultInts =
 {
     {"Instance*.Keyboard", -1},
+    {"Instance*.Keyboard.HK_Menu", 0x01000000}, // Qt::Key_Escape
     {"Instance*.Joystick", -1},
     {"Instance*.Window*.Width", 256},
     {"Instance*.Window*.Height", 384},
@@ -73,6 +74,7 @@ DefaultList<int> DefaultInts =
 #endif
     {"LAN.HostNumPlayers", 16},
     {"LocalAPI.Port", LocalAPIServer::kDefaultPort},
+    {"Saves.BackupCount", 10},
 };
 
 RangeList IntRanges =
@@ -92,11 +94,13 @@ RangeList IntRanges =
     {"Instance*.Window*.ScreenAspectBot", {0, AspectRatiosNum-1}},
     {"MP.AudioMode", {0, 2}},
     {"LAN.HostNumPlayers", {2, 16}},
+    {"Saves.BackupCount", {0, 100}},
 };
 
 DefaultList<bool> DefaultBools =
 {
     {"Screen.Filter", true},
+    {"Saves.ResumeState", true},
     {"3D.Soft.Threaded", true},
     {"3D.GL.HiresCoordinates", true},
     {"LimitFPS", true},
@@ -113,6 +117,7 @@ DefaultList<bool> DefaultBools =
 #endif
     {"DSi.DSP.HLE", true},
     {"Instance*.RTC.SyncToHost", true},
+    {"Library.ShowOnStartup", true},
     {"MusicNormalSpeedFastForward", true},
 };
 
@@ -122,6 +127,7 @@ DefaultList<std::string> DefaultStrings =
     {"DSi.SD.ImagePath",                "dsisd.bin"},
     {"Instance*.Firmware.Username",     "melonDS"},
     {"LocalAPI.AllowedOrigins",         "*"},
+    {"UITheme",                         "melonDS Dark"},
 };
 
 DefaultList<double> DefaultDoubles =

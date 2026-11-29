@@ -76,6 +76,7 @@ void EmuThread::attachWindow(MainWindow* window)
     connect(this, SIGNAL(windowEmuReset()), window, SLOT(onEmuReset()));
     connect(this, SIGNAL(autoScreenSizingChange(int)), window->panel, SLOT(onAutoScreenSizingChanged(int)));
     connect(this, SIGNAL(windowFullscreenToggle()), window, SLOT(onFullscreenToggled()));
+    connect(this, SIGNAL(windowMenuToggle()), window, SLOT(onMenuHotkey()));
     connect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
 
     if (window->winHasMenu())
@@ -94,6 +95,7 @@ void EmuThread::detachWindow(MainWindow* window)
     disconnect(this, SIGNAL(windowEmuReset()), window, SLOT(onEmuReset()));
     disconnect(this, SIGNAL(autoScreenSizingChange(int)), window->panel, SLOT(onAutoScreenSizingChanged(int)));
     disconnect(this, SIGNAL(windowFullscreenToggle()), window, SLOT(onFullscreenToggled()));
+    disconnect(this, SIGNAL(windowMenuToggle()), window, SLOT(onMenuHotkey()));
     disconnect(this, SIGNAL(screenEmphasisToggle()), window, SLOT(onScreenEmphasisToggled()));
 
     if (window->winHasMenu())
@@ -145,6 +147,7 @@ void EmuThread::run()
 
     char melontitle[160];
     double lastFrameStart = 0;
+    u32 turboFrame = 0;
 
     bool fastforward = false;
     bool slowmo = false;
@@ -165,6 +168,7 @@ void EmuThread::run()
         if (emuInstance->hotkeyPressed(HK_FrameStep)) emuFrameStep();
 
         if (emuInstance->hotkeyPressed(HK_FullscreenToggle)) emit windowFullscreenToggle();
+        if (emuInstance->hotkeyPressed(HK_Menu)) emit windowMenuToggle();
 
         if (emuInstance->hotkeyPressed(HK_SwapScreens)) emit swapScreensToggle();
         if (emuInstance->hotkeyPressed(HK_SwapScreenEmphasis)) emit screenEmphasisToggle();
@@ -254,7 +258,26 @@ void EmuThread::run()
             }
 
             // process input and hotkeys
-            emuInstance->nds->SetKeyMask(emuInstance->inputMask);
+            u32 keyMask = emuInstance->inputMask;
+
+            // Turbo buttons press their button for 2 frames, then let go for 2
+            // (15 presses a second), counted in emulated frames so they keep
+            // up with fast forward. Bits are A, B, X, Y in the DS key mask.
+            static constexpr struct { int hotkey; u32 bit; } turbos[] =
+            {
+                {HK_TurboA, 1<<0}, {HK_TurboB, 1<<1}, {HK_TurboX, 1<<10}, {HK_TurboY, 1<<11},
+            };
+            bool turboHeld = false;
+            for (auto& t : turbos)
+            {
+                if (!emuInstance->hotkeyDown(t.hotkey)) continue;
+                turboHeld = true;
+                if ((turboFrame & 2) == 0)
+                    keyMask &= ~t.bit; // pressed (the mask is active low)
+            }
+            turboFrame = turboHeld ? turboFrame + 1 : 0;
+
+            emuInstance->nds->SetKeyMask(keyMask);
 
             if (emuInstance->isTouching)
                 emuInstance->nds->TouchScreen(emuInstance->touchX, emuInstance->touchY);
@@ -695,6 +718,7 @@ void EmuThread::handleMessages()
                 Platform::FileRead(data.get(), len, 1, f);
 
                 assert(emuInstance->nds != nullptr);
+                if (emuInstance->ndsSave) emuInstance->ndsSave->RequestBackup();
                 emuInstance->nds->SetNDSSave(data.get(), len);
 
                 CloseFile(f);

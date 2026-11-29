@@ -24,6 +24,7 @@
 #include "Platform.h"
 #include "Config.h"
 #include "main.h"
+#include "Theme.h"
 
 InterfaceSettingsDialog* InterfaceSettingsDialog::currentDlg = nullptr;
 InterfaceSettingsDialog::InterfaceSettingsDialog(QWidget* parent) : QDialog(parent), ui(new Ui::InterfaceSettingsDialog)
@@ -50,12 +51,16 @@ InterfaceSettingsDialog::InterfaceSettingsDialog(QWidget* parent) : QDialog(pare
     QString cfgTheme = cfg.GetQString("UITheme");
 
     ui->cbxUITheme->addItem("System default", "");
+    ui->cbxUITheme->addItem(Theme::kDarkThemeName, Theme::kDarkThemeName);
+    if (Theme::isDarkTheme(cfgTheme))
+        ui->cbxUITheme->setCurrentIndex(1);
 
     for (int i = 0; i < themeKeys.length(); i++)
     {
         ui->cbxUITheme->addItem(themeKeys[i], themeKeys[i]);
-        if (!cfgTheme.isEmpty() && themeKeys[i].compare(currentTheme, Qt::CaseInsensitive) == 0)
-            ui->cbxUITheme->setCurrentIndex(i + 1);
+        if (!cfgTheme.isEmpty() && !Theme::isDarkTheme(cfgTheme) &&
+            themeKeys[i].compare(currentTheme, Qt::CaseInsensitive) == 0)
+            ui->cbxUITheme->setCurrentIndex(i + 2);
     }
 }
 
@@ -140,10 +145,7 @@ void InterfaceSettingsDialog::done(int r)
 
         Config::Save();
 
-        if (!themeName.isEmpty())
-            qApp->setStyle(themeName);
-        else
-            qApp->setStyle(*systemThemeName);
+        Theme::apply(themeName, *systemThemeName);
 
         emit updateInterfaceSettings();
     }
