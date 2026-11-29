@@ -225,6 +225,7 @@ private:
 
     GameLibrary* library = nullptr;
     std::atomic<bool> libraryVisible{false};
+    bool libraryPaused = false; // we hold one pause on the emu thread's pause stack
 
     bool lanWarning(bool host);
 

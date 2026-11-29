@@ -1093,7 +1093,8 @@ void MainWindow::onAppStateChanged(Qt::ApplicationState state)
     }
     else if (state == Qt::ApplicationActive)
     {
-        if (pauseOnLostFocus && !pausedManually)
+        // the library holds its own pause while open: don't release it
+        if (pauseOnLostFocus && !pausedManually && !libraryVisible)
             emuThread->emuUnpause();
     }
 }
@@ -2275,6 +2276,8 @@ void MainWindow::onScreenEmphasisToggled()
 
 void MainWindow::onEmuStart()
 {
+    // starting a game resets the emu thread's pause stack
+    libraryPaused = false;
     hideLibrary();
 
     if (!hasMenu) return;
@@ -2303,6 +2306,7 @@ void MainWindow::onEmuStart()
 void MainWindow::onEmuStop()
 {
     // back to the home screen when a game is stopped
+    libraryPaused = false;
     if (library) showLibrary();
 
     if (!hasMenu) return;
@@ -2472,8 +2476,11 @@ void MainWindow::onOpenLibrary()
         return;
     }
 
-    if (emuThread->emuIsActive())
+    if (emuThread->emuIsActive() && !libraryPaused)
+    {
         emuThread->emuPause();
+        libraryPaused = true;
+    }
     showLibrary();
 }
 
@@ -2494,8 +2501,14 @@ void MainWindow::onLibraryResume()
     if (!emuThread->emuIsActive()) return;
 
     hideLibrary();
-    if (!pausedManually)
+
+    // release only our own pause; a manual pause stays on the stack and
+    // keeps the game paused by itself
+    if (libraryPaused)
+    {
+        libraryPaused = false;
         emuThread->emuUnpause();
+    }
 }
 
 void MainWindow::onChangeLibraryOnStartup(bool checked)
