@@ -128,7 +128,7 @@ private slots:
     void onClearRecentFiles();
     void onOpenLibrary();
     void onLibraryLaunch(const QString& filename);
-    void onLibraryFolderChanged(const QString& folder);
+    void onLibraryFoldersChanged(const QStringList& folders);
     void onLibraryResume();
     void onChangeLibraryOnStartup(bool checked);
     void onMenuHotkey();

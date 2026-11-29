@@ -2436,15 +2436,28 @@ void MainWindow::createLibrary()
     library = new GameLibrary(this);
     library->hide();
 
-    QString folder = globalCfg.GetQString("Library.Folder");
-    if (folder.isEmpty())
-        folder = globalCfg.GetQString("LastROMFolder"); // first run: a good guess
+    QStringList folders;
+    Config::Array cfgFolders = globalCfg.GetArray("Library.Folders");
+    for (size_t i = 0; i < cfgFolders.Size(); i++)
+    {
+        QString f = cfgFolders.GetQString(i);
+        if (!f.isEmpty()) folders.append(f);
+    }
+    if (folders.isEmpty())
+    {
+        // older single-folder setting, or first run: a good guess
+        QString folder = globalCfg.GetQString("Library.Folder");
+        if (folder.isEmpty())
+            folder = globalCfg.GetQString("LastROMFolder");
+        if (!folder.isEmpty())
+            folders.append(folder);
+    }
     library->setRecent(recentFileList);
-    library->setFolder(folder);
+    library->setFolders(folders);
 
     connect(library, &GameLibrary::launchRequested, this, &MainWindow::onLibraryLaunch);
     connect(library, &GameLibrary::openFileRequested, this, &MainWindow::onOpenFile);
-    connect(library, &GameLibrary::folderChanged, this, &MainWindow::onLibraryFolderChanged);
+    connect(library, &GameLibrary::foldersChanged, this, &MainWindow::onLibraryFoldersChanged);
     connect(library, &GameLibrary::resumeRequested, this, &MainWindow::onLibraryResume);
     connect(library, &GameLibrary::menuRequested, this, &MainWindow::showGameMenu);
 
@@ -2561,9 +2574,14 @@ void MainWindow::onLibraryLaunch(const QString& filename)
     bootROMPath(filename);
 }
 
-void MainWindow::onLibraryFolderChanged(const QString& folder)
+void MainWindow::onLibraryFoldersChanged(const QStringList& folders)
 {
-    globalCfg.SetQString("Library.Folder", folder);
+    Config::Array cfgFolders = globalCfg.GetArray("Library.Folders");
+    cfgFolders.Clear();
+    for (int i = 0; i < folders.size(); i++)
+        cfgFolders.SetQString(i, folders[i]);
+    // superseded by Library.Folders
+    globalCfg.SetQString("Library.Folder", QString());
     Config::Save();
 }
 
