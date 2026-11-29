@@ -43,6 +43,8 @@
 class EmuInstance;
 class EmuThread;
 class GameLibrary;
+class GameMenu;
+class ControllerNav;
 
 const int kMaxRecentROMs = 10;
 
@@ -91,9 +93,17 @@ public:
     void loadRecentFilesMenu(bool loadcfg);
 
     // game library (home screen), main window only
-    bool isLibraryVisible() const { return libraryVisible; }
+    bool isLibraryVisible() const { return libraryShown; }
     void showLibrary();
     void hideLibrary();
+
+    // in-game menu that replaces the menu bar
+    void showGameMenu();
+    void hideGameMenu();
+    void toggleGameMenu();
+
+    // library or menu covering the screen: the game isn't in control
+    bool isOverlayActive() const { return overlayActive; }
     //void updateVideoSettings(bool glchange);
 
 protected:
@@ -121,6 +131,9 @@ private slots:
     void onLibraryFoldersChanged(const QStringList& folders);
     void onLibraryResume();
     void onChangeLibraryOnStartup(bool checked);
+    void onMenuHotkey();
+    void onMenuActionChosen(QAction* action);
+    void onChangeShowMenuBar(bool checked);
     void onBootFirmware();
     void onInsertCart();
     void onEjectCart();
@@ -223,9 +236,18 @@ private:
     void createLibrary();
     void updateLibraryGeometry();
 
+    void updateOverlays();
+    void acquireOverlayPause();
+    void releaseOverlayPause(int attempt = 0);
+    void applyMenuBarVisibility();
+
     GameLibrary* library = nullptr;
-    std::atomic<bool> libraryVisible{false};
-    bool libraryPaused = false; // we hold one pause on the emu thread's pause stack
+    GameMenu* gameMenu = nullptr;
+    ControllerNav* controllerNav = nullptr;
+    bool libraryShown = false;
+    bool menuShown = false;
+    std::atomic<bool> overlayActive{false};
+    bool overlayPaused = false; // we hold one pause on the emu thread's pause stack
 
     bool lanWarning(bool host);
 
@@ -256,6 +278,7 @@ public:
     QAction* actOpenROM;
     QAction* actLibrary;
     QAction* actLibraryOnStartup;
+    QAction* actShowMenuBar;
     QAction* actBootFirmware;
     QAction* actCurrentCart;
     QAction* actInsertCart;

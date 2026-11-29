@@ -52,6 +52,7 @@ static_assert(hk_addons.size() == hk_addons_labels.size());
 
 static constexpr std::initializer_list<int> hk_general =
 {
+    HK_Menu,
     HK_Pause,
     HK_Reset,
     HK_FrameStep,
@@ -73,6 +74,7 @@ static constexpr std::initializer_list<int> hk_general =
 
 static constexpr std::initializer_list<const char*> hk_general_labels =
 {
+    "Open menu",
     "Pause/resume",
     "Reset",
     "Frame step",

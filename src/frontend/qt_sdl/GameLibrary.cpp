@@ -182,15 +182,27 @@ bool readGameEntry(const QString& path, GameEntry& out)
     if (len < 0x840)
         return true;
 
-    out.icon = decodeIcon(banner.Icon, banner.Palette);
+    gameEntryFromBanner(&banner, out);
+    return true;
+}
 
-    // make sure the title is terminated even if the banner is garbage
-    banner.EnglishTitle[127] = 0;
-    QString full = QString::fromUtf16(banner.EnglishTitle).trimmed();
+
+void gameEntryFromBanner(const NDSBanner* banner, GameEntry& out)
+{
+    if (!banner) return;
+
+    out.icon = decodeIcon(banner->Icon, banner->Palette);
+
+    // copy the titles so they're terminated even if the banner is garbage
+    char16_t title[129];
+    memcpy(title, banner->EnglishTitle, 128 * sizeof(char16_t));
+    title[128] = 0;
+    QString full = QString::fromUtf16(title).trimmed();
     if (full.isEmpty())
     {
-        banner.JapaneseTitle[127] = 0;
-        full = QString::fromUtf16(banner.JapaneseTitle).trimmed();
+        memcpy(title, banner->JapaneseTitle, 128 * sizeof(char16_t));
+        title[128] = 0;
+        full = QString::fromUtf16(title).trimmed();
     }
 
     QStringList lines = full.split('\n', Qt::SkipEmptyParts);
@@ -204,7 +216,6 @@ bool readGameEntry(const QString& path, GameEntry& out)
     {
         out.title = lines[0];
     }
-    return true;
 }
 
 
@@ -447,6 +458,11 @@ GameLibrary::GameLibrary(QWidget* parent) : QWidget(parent)
     btnResume->setVisible(false);
     connect(btnResume, &QPushButton::clicked, this, &GameLibrary::resumeRequested);
     hl->addWidget(btnResume);
+
+    auto btnMenu = new QPushButton("Menu", header);
+    btnMenu->setToolTip("Settings and everything else (Esc, or Select+Start on a controller)");
+    connect(btnMenu, &QPushButton::clicked, this, &GameLibrary::menuRequested);
+    hl->addWidget(btnMenu);
 
     searchBox = new QLineEdit(header);
     searchBox->setPlaceholderText("Search games");
@@ -913,9 +929,39 @@ void GameLibrary::keyPressEvent(QKeyEvent* event)
         gridView->setFocus();
         return;
     }
-    if (event->key() == Qt::Key_Escape && btnResume->isVisible())
+    if (event->key() == Qt::Key_Escape)
     {
-        emit resumeRequested();
+        if (btnResume->isVisible()) emit resumeRequested();
+        else emit menuRequested();
+        return;
+    }
+    // arrows that a control didn't use move between the header and the rows
+    if (event->key() == Qt::Key_Down || event->key() == Qt::Key_Up)
+    {
+        QWidget* f = focusWidget();
+        bool down = event->key() == Qt::Key_Down;
+        bool inHeader = f && f != recentView && f != gridView;
+        bool recentShown = recentSection->isVisible() && recentModel->rowCount() > 0;
+
+        QListView* to = nullptr;
+        if (inHeader && down)
+            to = recentShown ? recentView : gridView;
+        else if (f == recentView && down)
+            to = gridView;
+        else if (f == recentView && !down)
+            searchBox->setFocus();
+        else if (f == gridView && !down)
+            to = recentShown ? recentView : nullptr;
+
+        if (f == gridView && !down && !recentShown)
+            searchBox->setFocus();
+
+        if (to)
+        {
+            to->setFocus();
+            if (!to->currentIndex().isValid() && to->model()->rowCount() > 0)
+                to->setCurrentIndex(to->model()->index(0, 0));
+        }
         return;
     }
     // swallow keys so they don't reach the emulator while the library is up

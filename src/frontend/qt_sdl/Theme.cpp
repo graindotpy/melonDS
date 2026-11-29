@@ -85,6 +85,9 @@ QPushButton { background: %4; border: 1px solid %3; border-radius: 6px; padding:
 QPushButton:hover { border-color: %5; }
 QPushButton:pressed { background: %2; }
 QPushButton:default { border-color: %5; }
+QPushButton:focus { border: 2px solid %5; padding: 4px 13px; }
+QCheckBox:focus, QRadioButton:focus { color: %5; }
+QSlider:focus, QListView:focus, QTreeView:focus, QTableView:focus { border: 1px solid %5; }
 QPushButton:disabled { color: %6; }
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background: %2; border: 1px solid %3; border-radius: 6px; padding: 4px 6px;

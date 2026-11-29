@@ -14,6 +14,8 @@ set(SOURCES_QT_SDL
     LocalAPIServer.cpp
     PerfMonitor.cpp
     GameLibrary.cpp
+    GameMenu.cpp
+    ControllerNav.cpp
     Theme.cpp
     CheatImportDialog.cpp
     CheatsDialog.cpp
