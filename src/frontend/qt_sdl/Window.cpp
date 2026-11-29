@@ -2208,9 +2208,10 @@ bool MainWindow::bootROMAndOfferResume(const QStringList& file, QString& errorst
     // writes that copy over the save file. If the save file was written well
     // after the state (the game was played without it, or elsewhere), the
     // state is out of date, so don't offer it.
-    if (emuInstance->ndsSave)
+    for (SaveManager* save : {emuInstance->ndsSave.get(), emuInstance->gbaSave.get()})
     {
-        QFileInfo sav(QString::fromStdString(emuInstance->ndsSave->GetPath()));
+        if (!save) continue;
+        QFileInfo sav(QString::fromStdString(save->GetPath()));
         if (sav.exists() && sav.lastModified() > state.lastModified().addSecs(60))
         {
             emuInstance->osdAddMessage(0, "Not resuming: the save file is newer than where you left off");

@@ -25,6 +25,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 
 #include "SaveManager.h"
@@ -242,7 +243,15 @@ void SaveManager::BackupFile()
     // "Game.sav" becomes "Game 2026-11-29 12-38-00.sav". The date sorts by name.
     QString base = info.completeBaseName() + " ";
     QString ext = info.suffix().isEmpty() ? QString() : "." + info.suffix();
-    QStringList existing = dir.entryList({base + "\?\?\?\?-\?\?-\?\? \?\?-\?\?-\?\?" + ext}, QDir::Files, QDir::Name);
+    // Match the name literally: ROM names often hold wildcard characters, as in
+    // "Game (USA) [!]", and a name filter would pick up other games' backups.
+    QRegularExpression pattern("^" + QRegularExpression::escape(base)
+                               + "\\d{4}-\\d{2}-\\d{2} \\d{2}-\\d{2}-\\d{2}"
+                               + QRegularExpression::escape(ext) + "$");
+    QStringList existing;
+    for (const QString& file : dir.entryList(QDir::Files, QDir::Name))
+        if (pattern.match(file).hasMatch())
+            existing.append(file);
 
     QFile current(info.absoluteFilePath());
     if (!current.open(QIODevice::ReadOnly)) return;
