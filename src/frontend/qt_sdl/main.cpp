@@ -64,6 +64,7 @@
 
 #include "Net_PCap.h"
 #include "Net_Slirp.h"
+#include "Theme.h"
 
 using namespace melonDS;
 
@@ -380,7 +381,7 @@ int main(int argc, char** argv)
         QString uitheme = cfg.GetQString("UITheme");
         if (!uitheme.isEmpty())
         {
-            QApplication::setStyle(uitheme);
+            Theme::apply(uitheme, *systemThemeName);
         }
     }
 

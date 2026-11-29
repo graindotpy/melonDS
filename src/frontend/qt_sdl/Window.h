@@ -37,9 +37,14 @@
 #include "Config.h"
 #include "MPInterface.h"
 
+#include <atomic>
+
 
 class EmuInstance;
 class EmuThread;
+class GameLibrary;
+class GameMenu;
+class ControllerNav;
 
 const int kMaxRecentROMs = 10;
 
@@ -91,6 +96,19 @@ public:
     void updateMPInterface(melonDS::MPInterfaceType type);
 
     void loadRecentFilesMenu(bool loadcfg);
+
+    // game library (home screen), main window only
+    bool isLibraryVisible() const { return libraryShown; }
+    void showLibrary();
+    void hideLibrary();
+
+    // in-game menu that replaces the menu bar
+    void showGameMenu();
+    void hideGameMenu();
+    void toggleGameMenu();
+
+    // library or menu covering the screen: the game isn't in control
+    bool isOverlayActive() const { return overlayActive; }
     //void updateVideoSettings(bool glchange);
 
 protected:
@@ -103,6 +121,9 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
+    void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 signals:
     void screenLayoutChange();
 
@@ -110,6 +131,14 @@ private slots:
     void onOpenFile();
     void onClickRecentFile();
     void onClearRecentFiles();
+    void onOpenLibrary();
+    void onLibraryLaunch(const QString& filename);
+    void onLibraryFoldersChanged(const QStringList& folders);
+    void onLibraryResume();
+    void onChangeLibraryOnStartup(bool checked);
+    void onMenuHotkey();
+    void onMenuActionChosen(QAction* action);
+    void onChangeShowMenuBar(bool checked);
     void onBootFirmware();
     void onInsertCart();
     void onEjectCart();
@@ -209,6 +238,23 @@ private:
 
     void createScreenPanel();
 
+    bool bootROMPath(const QString& filename);
+    void createLibrary();
+    void updateLibraryGeometry();
+
+    void updateOverlays();
+    void acquireOverlayPause();
+    void releaseOverlayPause(int attempt = 0);
+    void applyMenuBarVisibility();
+
+    GameLibrary* library = nullptr;
+    GameMenu* gameMenu = nullptr;
+    ControllerNav* controllerNav = nullptr;
+    bool libraryShown = false;
+    bool menuShown = false;
+    std::atomic<bool> overlayActive{false};
+    bool overlayPaused = false; // we hold one pause on the emu thread's pause stack
+
     bool lanWarning(bool host);
 
     bool showOSD;
@@ -236,6 +282,9 @@ public:
     bool hasMenu;
 
     QAction* actOpenROM;
+    QAction* actLibrary;
+    QAction* actLibraryOnStartup;
+    QAction* actShowMenuBar;
     QAction* actBootFirmware;
     QAction* actCurrentCart;
     QAction* actInsertCart;

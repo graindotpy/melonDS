@@ -68,6 +68,7 @@ const char* EmuInstance::hotkeyNames[HK_MAX] =
     "HK_GuitarGripRed",
     "HK_GuitarGripYellow",
     "HK_GuitarGripBlue",
+    "HK_Menu",
     "HK_TurboA",
     "HK_TurboB",
     "HK_TurboX",
@@ -457,6 +458,11 @@ void EmuInstance::inputProcess()
                 joyHotkeyMask |= (1 << i);
     }
 
+    // no controller button mapped to the menu: Select+Start together opens it
+    if (joystick && hkJoyMapping[HK_Menu] == -1 &&
+        joystickButtonDown(joyMapping[2]) && joystickButtonDown(joyMapping[3]))
+        joyHotkeyMask |= (1 << HK_Menu);
+
     hotkeyMask = keyHotkeyMask | joyHotkeyMask;
     hotkeyPress = hotkeyMask & ~lastHotkeyMask;
     hotkeyRelease = lastHotkeyMask & ~hotkeyMask;
@@ -474,4 +480,21 @@ void EmuInstance::touchScreen(int x, int y)
 void EmuInstance::releaseScreen()
 {
     isTouching = false;
+}
+
+u32 EmuInstance::pollMenuButtons()
+{
+    u32 mask = 0;
+
+    SDL_LockMutex(joyMutex.get());
+    SDL_JoystickUpdate();
+    if (joystick && SDL_JoystickGetAttached(joystick))
+    {
+        for (int i = 0; i < 12; i++)
+            if (joystickButtonDown(joyMapping[i]))
+                mask |= (1 << i);
+    }
+    SDL_UnlockMutex(joyMutex.get());
+
+    return mask;
 }

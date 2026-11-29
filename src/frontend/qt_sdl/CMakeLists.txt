@@ -13,6 +13,10 @@ set(SOURCES_QT_SDL
     EmuThread.cpp
     LocalAPIServer.cpp
     PerfMonitor.cpp
+    GameLibrary.cpp
+    GameMenu.cpp
+    ControllerNav.cpp
+    Theme.cpp
     CheatImportDialog.cpp
     CheatsDialog.cpp
     Config.cpp
