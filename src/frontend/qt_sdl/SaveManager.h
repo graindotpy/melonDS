@@ -37,7 +37,9 @@ class SaveManager : public QThread
     void run() override;
 
 public:
-    SaveManager(const std::string& path);
+    // maxBackups > 0 keeps that many dated copies of the file in a "backups"
+    // folder beside it, so a bad write or a stray savestate load can be undone.
+    SaveManager(const std::string& path, int maxBackups = 0);
     ~SaveManager();
 
     std::string GetPath();
@@ -46,11 +48,20 @@ public:
     void RequestFlush(const melonDS::u8* savedata, melonDS::u32 savelen, melonDS::u32 writeoffset, melonDS::u32 writelen);
     void CheckFlush();
 
+    // Back up the file on disk before the next write to it, whatever the
+    // time since the last backup. Used before a savestate load overwrites it.
+    void RequestBackup() { BackupPending = true; }
+
     bool NeedsFlush();
     void FlushSecondaryBuffer(melonDS::u8* dst = nullptr, melonDS::u32 dstLength = 0);
 
 private:
     std::string Path;
+
+    int MaxBackups;
+    std::atomic_bool BackupPending;
+    time_t TimeAtLastBackup;
+    void BackupFile();
 
     std::atomic_bool Running;
 

@@ -73,6 +73,7 @@ DefaultList<int> DefaultInts =
 #endif
     {"LAN.HostNumPlayers", 16},
     {"LocalAPI.Port", LocalAPIServer::kDefaultPort},
+    {"Saves.BackupCount", 10},
 };
 
 RangeList IntRanges =
@@ -92,11 +93,13 @@ RangeList IntRanges =
     {"Instance*.Window*.ScreenAspectBot", {0, AspectRatiosNum-1}},
     {"MP.AudioMode", {0, 2}},
     {"LAN.HostNumPlayers", {2, 16}},
+    {"Saves.BackupCount", {0, 100}},
 };
 
 DefaultList<bool> DefaultBools =
 {
     {"Screen.Filter", true},
+    {"Saves.ResumeState", true},
     {"3D.Soft.Threaded", true},
     {"3D.GL.HiresCoordinates", true},
     {"LimitFPS", true},

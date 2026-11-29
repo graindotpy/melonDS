@@ -61,6 +61,10 @@ enum
     HK_GuitarGripRed,
     HK_GuitarGripYellow,
     HK_GuitarGripBlue,
+    HK_TurboA,
+    HK_TurboB,
+    HK_TurboX,
+    HK_TurboY,
     HK_MAX
 };
 
@@ -192,6 +196,8 @@ private:
     std::string getSavestateName(int slot);
     bool savestateExists(int slot);
     bool loadState(const std::string& filename);
+    // The state kept when a game is closed, for picking up where it was left
+    std::string getResumeStateName();
     bool saveState(const std::string& filename);
     void undoStateLoad();
     void unloadCheats();

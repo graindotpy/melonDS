@@ -741,6 +741,11 @@ std::string EmuInstance::getSavestateName(int slot)
     return getAssetPath(false, localCfg.GetString("SavestatePath"), ext);
 }
 
+std::string EmuInstance::getResumeStateName()
+{
+    return getAssetPath(false, localCfg.GetString("SavestatePath"), ".mlr") + instanceFileSuffix();
+}
+
 bool EmuInstance::savestateExists(int slot)
 {
     std::string ssfile = getSavestateName(slot);
@@ -785,6 +790,11 @@ bool EmuInstance::loadState(const std::string& filename)
         return false;
     }
     Platform::CloseFile(file); // done with the file now
+
+    // Loading a state writes its copy of the game's save over the one on disk,
+    // so keep a copy of the one on disk first
+    if (ndsSave) ndsSave->RequestBackup();
+    if (gbaSave) gbaSave->RequestBackup();
 
     // Get ready to load the state from the buffer into the emulator
     std::unique_ptr<Savestate> state = std::make_unique<Savestate>(buffer.data(), size, false);
@@ -2000,7 +2010,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
     }
 
     cartType = 0;
-    ndsSave = std::make_unique<SaveManager>(savname);
+    ndsSave = std::make_unique<SaveManager>(savname, globalCfg.GetInt("Saves.BackupCount"));
 
     return true; // success
 }
@@ -2119,7 +2129,7 @@ bool EmuInstance::loadGBAROM(QStringList filepath, QString& errorstr)
     if (emuIsActive())
     {
         nds->SetGBACart(std::move(cart));
-        gbaSave = std::make_unique<SaveManager>(savname);
+        gbaSave = std::make_unique<SaveManager>(savname, globalCfg.GetInt("Saves.BackupCount"));
     }
     else
     {
