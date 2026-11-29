@@ -113,6 +113,7 @@ DefaultList<bool> DefaultBools =
 #endif
     {"DSi.DSP.HLE", true},
     {"Instance*.RTC.SyncToHost", true},
+    {"Library.ShowOnStartup", true},
 };
 
 DefaultList<std::string> DefaultStrings =
@@ -121,6 +122,7 @@ DefaultList<std::string> DefaultStrings =
     {"DSi.SD.ImagePath",                "dsisd.bin"},
     {"Instance*.Firmware.Username",     "melonDS"},
     {"LocalAPI.AllowedOrigins",         "*"},
+    {"UITheme",                         "melonDS Dark"},
 };
 
 DefaultList<double> DefaultDoubles =

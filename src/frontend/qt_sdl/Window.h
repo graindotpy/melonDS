@@ -37,9 +37,12 @@
 #include "Config.h"
 #include "MPInterface.h"
 
+#include <atomic>
+
 
 class EmuInstance;
 class EmuThread;
+class GameLibrary;
 
 const int kMaxRecentROMs = 10;
 
@@ -86,6 +89,11 @@ public:
     void updateMPInterface(melonDS::MPInterfaceType type);
 
     void loadRecentFilesMenu(bool loadcfg);
+
+    // game library (home screen), main window only
+    bool isLibraryVisible() const { return libraryVisible; }
+    void showLibrary();
+    void hideLibrary();
     //void updateVideoSettings(bool glchange);
 
 protected:
@@ -98,6 +106,9 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
 
+    void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 signals:
     void screenLayoutChange();
 
@@ -105,6 +116,11 @@ private slots:
     void onOpenFile();
     void onClickRecentFile();
     void onClearRecentFiles();
+    void onOpenLibrary();
+    void onLibraryLaunch(const QString& filename);
+    void onLibraryFolderChanged(const QString& folder);
+    void onLibraryResume();
+    void onChangeLibraryOnStartup(bool checked);
     void onBootFirmware();
     void onInsertCart();
     void onEjectCart();
@@ -203,6 +219,13 @@ private:
 
     void createScreenPanel();
 
+    bool bootROMPath(const QString& filename);
+    void createLibrary();
+    void updateLibraryGeometry();
+
+    GameLibrary* library = nullptr;
+    std::atomic<bool> libraryVisible{false};
+
     bool lanWarning(bool host);
 
     bool showOSD;
@@ -230,6 +253,8 @@ public:
     bool hasMenu;
 
     QAction* actOpenROM;
+    QAction* actLibrary;
+    QAction* actLibraryOnStartup;
     QAction* actBootFirmware;
     QAction* actCurrentCart;
     QAction* actInsertCart;

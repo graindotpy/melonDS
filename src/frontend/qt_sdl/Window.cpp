@@ -74,6 +74,7 @@
 #include "CameraManager.h"
 #include "Window.h"
 #include "AboutDialog.h"
+#include "GameLibrary.h"
 
 using namespace melonDS;
 
@@ -241,6 +242,17 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
         QMenuBar * menubar = new QMenuBar();
         {
             QMenu * menu = menubar->addMenu("File");
+
+            actLibrary = menu->addAction("Game library");
+            actLibrary->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
+            connect(actLibrary, &QAction::triggered, this, &MainWindow::onOpenLibrary);
+
+            actLibraryOnStartup = menu->addAction("Show library on startup");
+            actLibraryOnStartup->setCheckable(true);
+            actLibraryOnStartup->setChecked(globalCfg.GetBool("Library.ShowOnStartup"));
+            connect(actLibraryOnStartup, &QAction::triggered, this, &MainWindow::onChangeLibraryOnStartup);
+
+            menu->addSeparator();
 
             actOpenROM = menu->addAction("Open ROM...");
             connect(actOpenROM, &QAction::triggered, this, &MainWindow::onOpenFile);
@@ -672,6 +684,27 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     panel = nullptr;
     createScreenPanel();
 
+    // only the first window of the first instance gets a home screen; extra
+    // windows and multiplayer instances just mirror/run their own game
+    if (hasMenu && windowID == 0 && emuInstance->getInstanceID() == 0)
+    {
+        createLibrary();
+        if (globalCfg.GetBool("Library.ShowOnStartup"))
+        {
+            // the default window is sized for one DS screen at 1x, which is
+            // too small to browse a library in
+            QSize min(880, 620);
+            if (!isMaximized() && (width() < min.width() || height() < min.height()))
+                resize(std::max(width(), min.width()), std::max(height(), min.height()));
+            showLibrary();
+        }
+    }
+    else if (hasMenu)
+    {
+        actLibrary->setEnabled(false);
+        actLibraryOnStartup->setEnabled(false);
+    }
+
     if (hasMenu)
     {
         actEjectCart->setEnabled(false);
@@ -930,6 +963,9 @@ void MainWindow::releaseGL()
 void MainWindow::drawScreen()
 {
     if (!panel) return;
+    // the panel is hidden under the library; drawing (and swapping) a hidden
+    // GL surface can block on some platforms
+    if (libraryVisible) return;
     return panel->drawScreen();
 }
 
@@ -1408,6 +1444,9 @@ void MainWindow::loadRecentFilesMenu(bool loadcfg)
 
     if (recentFileList.empty())
         actClearRecentList->setEnabled(false);
+
+    if (library)
+        library->setRecent(recentFileList);
 }
 
 void MainWindow::updateRecentFilesMenu()
@@ -1431,20 +1470,23 @@ void MainWindow::updateRecentFilesMenu()
 void MainWindow::onClickRecentFile()
 {
     QAction *act = (QAction *)sender();
-    QString filename = act->data().toString();
+    bootROMPath(act->data().toString());
+}
 
+bool MainWindow::bootROMPath(const QString& filename)
+{
     if (!verifySetup())
-        return;
+        return false;
 
     const QStringList file = splitArchivePath(filename, true);
     if (file.isEmpty())
-        return;
+        return false;
 
     QString errorstr;
     if (!emuThread->bootROM(file, errorstr))
     {
         QMessageBox::critical(this, "melonDS", errorstr);
-        return;
+        return false;
     }
 
     recentFileList.removeAll(filename);
@@ -1452,6 +1494,7 @@ void MainWindow::onClickRecentFile()
     updateRecentFilesMenu();
 
     updateCartInserted(false);
+    return true;
 }
 
 void MainWindow::onBootFirmware()
@@ -2232,6 +2275,8 @@ void MainWindow::onScreenEmphasisToggled()
 
 void MainWindow::onEmuStart()
 {
+    hideLibrary();
+
     if (!hasMenu) return;
 
     for (int i = 1; i < 9; i++)
@@ -2257,6 +2302,9 @@ void MainWindow::onEmuStart()
 
 void MainWindow::onEmuStop()
 {
+    // back to the home screen when a game is stopped
+    if (library) showLibrary();
+
     if (!hasMenu) return;
 
     for (int i = 0; i < 9; i++)
@@ -2351,4 +2399,131 @@ void MainWindow::onUpdateVideoSettings(bool glchange)
     {
         emuThread->emuUnpause();
     }
+}
+
+// ---- game library ----------------------------------------------------------
+
+void MainWindow::createLibrary()
+{
+    library = new GameLibrary(this);
+    library->hide();
+
+    QString folder = globalCfg.GetQString("Library.Folder");
+    if (folder.isEmpty())
+        folder = globalCfg.GetQString("LastROMFolder"); // first run: a good guess
+    library->setRecent(recentFileList);
+    library->setFolder(folder);
+
+    connect(library, &GameLibrary::launchRequested, this, &MainWindow::onLibraryLaunch);
+    connect(library, &GameLibrary::openFileRequested, this, &MainWindow::onOpenFile);
+    connect(library, &GameLibrary::folderChanged, this, &MainWindow::onLibraryFolderChanged);
+    connect(library, &GameLibrary::resumeRequested, this, &MainWindow::onLibraryResume);
+
+    if (menuBar())
+        menuBar()->installEventFilter(this);
+}
+
+void MainWindow::updateLibraryGeometry()
+{
+    if (!library) return;
+
+    int top = 0;
+    if (hasMenu && menuBar() && !menuBar()->isNativeMenuBar() && menuBar()->isVisible())
+        top = menuBar()->height();
+    library->setGeometry(0, top, width(), height() - top);
+}
+
+void MainWindow::showLibrary()
+{
+    if (!library) return;
+
+    library->setResumeAvailable(emuThread->emuIsActive());
+    updateLibraryGeometry();
+
+    libraryVisible = true;
+    if (panel) panel->hide();
+    library->show();
+    library->raise();
+    library->focusGrid();
+}
+
+void MainWindow::hideLibrary()
+{
+    if (!library || !libraryVisible) return;
+
+    library->hide();
+    if (panel)
+    {
+        panel->show();
+        panel->setFocus();
+    }
+    libraryVisible = false;
+}
+
+void MainWindow::onOpenLibrary()
+{
+    if (!library) return;
+
+    if (libraryVisible)
+    {
+        // toggles back to the game if one is running
+        if (emuThread->emuIsActive())
+            onLibraryResume();
+        return;
+    }
+
+    if (emuThread->emuIsActive())
+        emuThread->emuPause();
+    showLibrary();
+}
+
+void MainWindow::onLibraryLaunch(const QString& filename)
+{
+    // hidden by onEmuStart once the game is actually running
+    bootROMPath(filename);
+}
+
+void MainWindow::onLibraryFolderChanged(const QString& folder)
+{
+    globalCfg.SetQString("Library.Folder", folder);
+    Config::Save();
+}
+
+void MainWindow::onLibraryResume()
+{
+    if (!emuThread->emuIsActive()) return;
+
+    hideLibrary();
+    if (!pausedManually)
+        emuThread->emuUnpause();
+}
+
+void MainWindow::onChangeLibraryOnStartup(bool checked)
+{
+    globalCfg.SetBool("Library.ShowOnStartup", checked);
+    Config::Save();
+}
+
+void MainWindow::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    updateLibraryGeometry();
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (library && watched == menuBar())
+    {
+        switch (event->type())
+        {
+        case QEvent::Resize:
+        case QEvent::Show:
+        case QEvent::Hide:
+            updateLibraryGeometry();
+            break;
+        default:
+            break;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
