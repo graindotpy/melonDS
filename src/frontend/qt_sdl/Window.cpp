@@ -2445,6 +2445,8 @@ void MainWindow::showLibrary()
     updateLibraryGeometry();
 
     libraryVisible = true;
+    // key releases go to the library from now on: don't leave keys stuck
+    emuInstance->keyReleaseAll();
     if (panel) panel->hide();
     library->show();
     library->raise();
@@ -2457,10 +2459,13 @@ void MainWindow::hideLibrary()
 
     library->hide();
     if (panel)
-    {
         panel->show();
+    // the software screen panel takes no focus: give keys to the window,
+    // or they'd go nowhere once the library's focused widget is hidden
+    if (panel && panel->focusPolicy() != Qt::NoFocus)
         panel->setFocus();
-    }
+    else
+        setFocus();
     libraryVisible = false;
 }
 
