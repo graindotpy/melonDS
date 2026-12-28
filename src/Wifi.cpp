@@ -24,6 +24,12 @@
 #include "WifiAP.h"
 #include "Platform.h"
 
+namespace melonDS {
+// hang diagnostics: breadcrumb written from the emu thread, watched externally
+volatile unsigned int g_wifiCrumb = 0;
+volatile unsigned int g_wifiCrumbSeq = 0;
+}
+
 namespace melonDS
 {
 using Platform::Log;
@@ -963,7 +969,9 @@ bool Wifi::ProcessTX(TXSlot* slot, int num)
                 u32 curclient = 1 << nclient;
 
                 if (!(MPClientFail & curclient))
+                {
                     MPClientReplyRX(nclient);
+                }
 
                 MPReplyTimer += 10 + IOPORT(W_CmdReplyTime);
                 MPClientMask &= ~curclient;
@@ -1062,6 +1070,7 @@ bool Wifi::ProcessTX(TXSlot* slot, int num)
                 u16 res = 0;
                 if (MPClientMask)
                     res = Platform::MP_RecvReplies(MPClientReplies, USTimestamp, MPClientMask, NDS.UserData);
+
                 MPClientFail &= ~res;
 
                 // TODO: 112 likely includes the ack preamble, which needs adjusted
@@ -1537,6 +1546,7 @@ void Wifi::MPClientReplyRX(int client)
     u8* reply = &MPClientReplies[(client-1)*1024];
     framelen = *(u16*)&reply[10];
 
+
     txrate = reply[8];
 
     // TODO: what are the maximum crop values?
@@ -1758,6 +1768,8 @@ void Wifi::MSTimer()
 
 void Wifi::USTimer(u32 param)
 {
+    melonDS::g_wifiCrumb = 1000;
+    melonDS::g_wifiCrumbSeq++;
     USTimestamp += kTimerInterval;
 
     if (IsMPClient && (!ComStatus))

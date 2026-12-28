@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - master
+      - soul-link
+  pull_request:
+    branches:
+      - soul-link
   workflow_dispatch:
 
 # If several PRs are merged in quick succession, cancel the older in-progress

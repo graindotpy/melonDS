@@ -23,6 +23,7 @@
 #include "Platform.h"
 #include "Config.h"
 #include "main.h"
+#include "MPInterface.h"
 
 #include "Net_Slirp.h"
 #include "Net_PCap.h"
