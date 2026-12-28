@@ -43,6 +43,7 @@
 
 #include "types.h"
 #include "version.h"
+#include "SocketCompat.h"
 
 #include "ScreenLayout.h"
 
@@ -243,7 +244,7 @@ struct RelayLink
             fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex);
             FD_SET(s, &wr); FD_SET(s, &ex);
             timeval tv = {0, 0};
-            int r = select(0, NULL, &wr, &ex, &tv);
+            int r = select(FD_SETSIZE, NULL, &wr, &ex, &tv);
             if (r > 0 && FD_ISSET(s, &ex)) return false;
             if (r > 0 && FD_ISSET(s, &wr)) st = RL_HANDSHAKE;
             else return true;
@@ -1018,7 +1019,7 @@ struct Net
                 fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex);
                 FD_SET(h.s, &wr); FD_SET(h.s, &ex);
                 timeval tv = {0,0};
-                int r = select(0, NULL, &wr, &ex, &tv);
+                int r = select(FD_SETSIZE, NULL, &wr, &ex, &tv);
                 if (r > 0 && FD_ISSET(h.s, &wr)) { h.up = true; connecting = false; freshPeer = true; printf("[BR] connected to %s\n", joinIP); }
                 else if (r > 0 && FD_ISSET(h.s, &ex)) { dropPeer(0); retryAt = frame + 120; }
             }
