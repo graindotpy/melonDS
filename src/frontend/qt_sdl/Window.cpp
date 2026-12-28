@@ -916,6 +916,9 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     if (!emuInstance) return;
 
+    dropOverlayInputHold();
+    if (controllerNav) controllerNav->stop();
+
     QByteArray geom = saveGeometry();
     QByteArray enc = geom.toBase64(QByteArray::Base64Encoding);
     windowCfg.SetString("Geometry", enc.toStdString());
@@ -1164,7 +1167,8 @@ void MainWindow::onAppStateChanged(Qt::ApplicationState state)
     if (state == Qt::ApplicationInactive)
     {
         emuInstance->keyReleaseAll();
-        if (pauseOnLostFocus && emuThread->emuIsRunning())
+        // (a menu that didn't pause stays that way, even if the link has ended since)
+        if (pauseOnLostFocus && emuThread->emuIsRunning() && !isLinkedToPartner() && !overlayHoldsInput)
             emuThread->emuPause();
     }
     else if (state == Qt::ApplicationActive)
@@ -1684,8 +1688,18 @@ void MainWindow::onSaveState()
     }
 }
 
+// EmuInstance refuses these too: this is only to say why, and before asking for a file
+bool MainWindow::refuseStateLoad()
+{
+    if (!emuInstance->isSoulLinkGame()) return false;
+    emuInstance->osdAddMessage(0xFFA0A0, "Savestates can't be loaded in a soul link");
+    return true;
+}
+
 void MainWindow::onLoadState()
 {
+    if (refuseStateLoad()) return;
+
     int slot = ((QAction*)sender())->data().toInt();
 
     QString filename;
@@ -1729,6 +1743,8 @@ void MainWindow::onLoadState()
 
 void MainWindow::onUndoStateLoad()
 {
+    if (refuseStateLoad()) return;
+
     emuThread->undoStateLoad();
 
     emuInstance->osdAddMessage(0, "State load undone");
@@ -2552,6 +2568,7 @@ void MainWindow::saveResumeState()
 {
     if (!globalCfg.GetBool("Saves.ResumeState")) return;
     if (!emuThread->emuIsActive() || !emuInstance->cartInserted()) return;
+    if (emuInstance->isSoulLinkGame()) return; // never resumed, see below
 
     QString filename = QString::fromStdString(emuInstance->getResumeStateName());
     if (!emuThread->saveState(filename))
@@ -2567,6 +2584,10 @@ bool MainWindow::bootROMAndOfferResume(const QStringList& file, QString& errorst
         return false;
 
     if (!globalCfg.GetBool("Saves.ResumeState") || !emuInstance->cartInserted())
+        return true;
+
+    // resuming loads a savestate, which a soul link game doesn't allow
+    if (emuInstance->isSoulLinkGame())
         return true;
 
     QString statename = QString::fromStdString(emuInstance->getResumeStateName());
@@ -2691,6 +2712,7 @@ void MainWindow::onEmuStart()
 
     // starting a game resets the emu thread's pause stack
     overlayPaused = false;
+    dropOverlayInputHold();
     libraryShown = false;
     menuShown = false;
     updateOverlays();
@@ -2722,6 +2744,7 @@ void MainWindow::onEmuStop()
 {
     // back to the home screen when a game is stopped
     overlayPaused = false;
+    dropOverlayInputHold();
     menuShown = false;
     if (library) libraryShown = true;
     updateOverlays();
@@ -2902,18 +2925,38 @@ void MainWindow::updateOverlays()
     if (!any) overlayActive = false;
 }
 
+bool MainWindow::isLinkedToPartner()
+{
+    return emuInstance->isSoulLinkGame() && MpSessionActive();
+}
+
 void MainWindow::acquireOverlayPause()
 {
-    if (!overlayPaused && emuThread->emuIsActive())
+    if (overlayPaused || overlayHoldsInput || !emuThread->emuIsActive()) return;
+
+    if (isLinkedToPartner())
+    {
+        // a paused game would drop out of the partner's world
+        emuInstance->holdGameInput();
+        overlayHoldsInput = true;
+    }
+    else
     {
         emuThread->emuPause();
         overlayPaused = true;
     }
 }
 
+void MainWindow::dropOverlayInputHold()
+{
+    if (!overlayHoldsInput) return;
+    overlayHoldsInput = false;
+    emuInstance->releaseGameInput();
+}
+
 void MainWindow::releaseOverlayPause(int attempt)
 {
-    if (!overlayPaused || overlayActive) return;
+    if ((!overlayPaused && !overlayHoldsInput) || overlayActive) return;
 
     // don't hand the button that closed the menu to the game: wait (up to
     // about a second) for the controller to be let go
@@ -2923,8 +2966,12 @@ void MainWindow::releaseOverlayPause(int attempt)
         return;
     }
 
-    overlayPaused = false;
-    emuThread->emuUnpause();
+    dropOverlayInputHold();
+    if (overlayPaused)
+    {
+        overlayPaused = false;
+        emuThread->emuUnpause();
+    }
 }
 
 void MainWindow::showLibrary()

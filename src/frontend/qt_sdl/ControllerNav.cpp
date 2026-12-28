@@ -205,11 +205,36 @@ void ControllerNav::handlePress(int button, bool repeat)
     }
 }
 
+// A soul link game keeps running under dialogs like Host Online Game, so the
+// controller must not play it while driving one, nor until its buttons are up.
+void ControllerNav::updateInputHold(bool nav)
+{
+    if (nav && !holdsInput && emuInstance->isSoulLinkGame())
+    {
+        holdsInput = true;
+        emuInstance->holdGameInput();
+    }
+    else if (!nav && holdsInput && heldMask == 0)
+    {
+        holdsInput = false;
+        emuInstance->releaseGameInput();
+    }
+}
+
+void ControllerNav::stop()
+{
+    timer.stop();
+    heldMask = 0;
+    updateInputHold(false);
+}
+
 void ControllerNav::poll()
 {
     u32 mask = emuInstance->pollMenuButtons();
 
     bool nav = shouldNavigate();
+    if (!nav) heldMask = mask;
+    updateInputHold(nav);
     if (!nav)
     {
         active = false;

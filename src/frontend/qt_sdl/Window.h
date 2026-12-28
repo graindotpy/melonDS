@@ -251,6 +251,9 @@ private:
     void updateOverlays();
     void acquireOverlayPause();
     void releaseOverlayPause(int attempt = 0);
+    void dropOverlayInputHold();
+    bool isLinkedToPartner();
+    bool refuseStateLoad();
     void applyMenuBarVisibility();
 
     GameLibrary* library = nullptr;
@@ -260,6 +263,7 @@ private:
     bool menuShown = false;
     std::atomic<bool> overlayActive{false};
     bool overlayPaused = false; // we hold one pause on the emu thread's pause stack
+    bool overlayHoldsInput = false; // or, linked to a partner, only keep input from the game
 
     bool lanWarning(bool host);
 
