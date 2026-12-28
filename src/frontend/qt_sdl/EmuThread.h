@@ -33,6 +33,7 @@
 
 #include "NDSCart.h"
 #include "GBACart.h"
+#include "SoulLinkAreasFile.h"
 
 namespace melonDS
 {
@@ -191,6 +192,8 @@ private:
     QQueue<Message> msgQueue;
 
     EmuInstance* emuInstance;
+
+    SoulLinkAreasFile soulLinkAreas;
 
     int autoScreenSizing;
 

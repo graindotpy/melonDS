@@ -1,0 +1,124 @@
+/*
+    Copyright 2016-2026 melonDS team
+
+    This file is part of melonDS.
+
+    melonDS is free software: you can redistribute it and/or modify it under
+    the terms of the GNU General Public License as published by the Free
+    Software Foundation, either version 3 of the License, or (at your option)
+    any later version.
+
+    melonDS is distributed in the hope that it will be useful, but WITHOUT ANY
+    WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+    FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with melonDS. If not, see http://www.gnu.org/licenses/.
+*/
+
+// Remembers failed soul link areas across restarts.
+//
+// The soul link add-on (ProjectPM-Addon-Patcher 1.1.0 on Project PM 0.4.7,
+// English) keeps its list of dead areas in memory only. After a restart it
+// rebuilds the list from the Pokemon in the graveyard boxes, so an area where
+// the first encounter was defeated or fled from, with no Pokemon to show for
+// it, is forgotten. Once both players have restarted, the partner can catch
+// there again.
+//
+// This keeps that list in a small text file beside the save. It behaves as if
+// it were part of the save: it is only updated when the game saves, and an
+// older copy of the save gets back only what was known when it was made.
+//
+// Only this player's own list is kept. The partner's game sends its own.
+//
+// No Qt, sockets or emulator types here, so it can be tested by itself.
+
+#ifndef SOULLINKAREAS_H
+#define SOULLINKAREAS_H
+
+#include <cstdint>
+#include <map>
+#include <string>
+
+class SoulLinkAreas
+{
+public:
+    // Where the record is kept. Read and Write are only called when the game
+    // has just started and when it has just saved.
+    class Storage
+    {
+    public:
+        enum class ReadResult { Missing, Ok, Failed };
+
+        virtual ~Storage() = default;
+        virtual ReadResult Read(std::string& text) = 0;
+        virtual bool Write(const std::string& text) = 0;
+    };
+
+    enum class Event
+    {
+        None,
+        Restored,       // GetRestoredCount() areas were put back
+        RecordDamaged,  // the record made no sense and will be replaced
+        ReadFailed,     // the record is there but can't be read; left alone
+        WriteFailed,
+    };
+
+    // Call once per emulated frame, between frames. ram is the DS main RAM,
+    // mirrored by ramMask. save is the cartridge's save memory.
+    Event Frame(uint8_t* ram, uint32_t ramMask, const uint8_t* save, uint32_t saveLength, Storage& storage);
+
+    // How many areas the last Restored event put back.
+    int GetRestoredCount() const { return RestoredCount; }
+
+    // One particular save, as the game itself has it in memory.
+    struct SaveID
+    {
+        bool Valid = false;
+        uint32_t Trainer = 0;       // public and secret trainer ID
+        uint32_t Counter = 0;       // goes up with each save
+        uint8_t Footer[20] = {};    // counters, sizes and checksum
+
+        bool operator==(const SaveID& o) const;
+        bool operator!=(const SaveID& o) const { return !(*this == o); }
+    };
+
+    struct Record
+    {
+        uint32_t Trainer = 0;
+        std::map<int, uint32_t> Areas;  // area -> save that first held it
+
+        std::string ToText() const;
+        static bool FromText(const std::string& text, Record& out);
+    };
+
+private:
+    enum class Phase
+    {
+        Idle,           // the add-on isn't running (yet)
+        Unsupported,    // something else is there; ignore it until a reset
+        Settling,       // letting the add-on finish its own setup
+        Tracking,
+    };
+
+    Event Restore(uint8_t* ram, uint32_t ramMask, const SaveID& id, Storage& storage);
+    // Notes the list as it is in the save being made...
+    void TakeSnapshot(const uint8_t* ram, uint32_t ramMask);
+    // ...and stores it once that save is on the cartridge.
+    Event Commit(Storage& storage);
+
+    Phase CurPhase = Phase::Idle;
+    uint32_t LastTicks = 0;
+    uint32_t LastSavePtr = 0;
+    uint32_t PhaseTicks = 0;
+
+    SaveID Current;             // the save in the game's memory
+    bool Saving = false;        // it isn't on the cartridge yet
+    Record Snapshot;            // the list that belongs to it, while Saving
+
+    Record Known;
+    std::string StoredText;     // what the record file holds, as far as we know
+    int RestoredCount = 0;
+};
+
+#endif // SOULLINKAREAS_H
