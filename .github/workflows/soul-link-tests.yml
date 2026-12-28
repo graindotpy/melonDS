@@ -1,0 +1,31 @@
+name: Soul link tests
+
+on:
+  push:
+    branches:
+      - soul-link
+  pull_request:
+    branches:
+      - soul-link
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v6
+    - name: Install dependencies
+      run: |
+        sudo apt update
+        sudo apt install cmake ninja-build extra-cmake-modules libpcap0.8-dev libsdl2-dev libenet-dev \
+          qt6-{base,base-private,multimedia}-dev libqt6svg6-dev libarchive-dev libzstd-dev libfaad-dev
+    - name: Build
+      run: |
+        cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_SOUL_LINK_TESTS=ON
+        cmake --build build
+    - name: Test
+      run: ctest --test-dir build --output-on-failure
