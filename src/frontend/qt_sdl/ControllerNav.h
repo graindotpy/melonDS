@@ -70,6 +70,7 @@ private:
     melonDS::u32 heldMask = 0;
     bool active = false;
     bool holdsInput = false;
+    int releasePolls = 0;
 
     int repeatButton = -1;
     QElapsedTimer repeatTimer;

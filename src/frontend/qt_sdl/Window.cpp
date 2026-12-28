@@ -2939,6 +2939,7 @@ void MainWindow::acquireOverlayPause()
         // a paused game would drop out of the partner's world
         emuInstance->holdGameInput();
         overlayHoldsInput = true;
+        if (panel) panel->cancelTouch();
     }
     else
     {
@@ -3068,10 +3069,11 @@ void MainWindow::showGameMenu()
         subtitle = "No game running";
     }
 
-    gameMenu->setContext(inGame && !libraryShown, icon, title, subtitle);
+    acquireOverlayPause();
+
+    gameMenu->setContext(inGame && !libraryShown, !emuThread->emuIsRunning(), icon, title, subtitle);
     gameMenu->open();
 
-    acquireOverlayPause();
     menuShown = true;
     updateOverlays();
 }

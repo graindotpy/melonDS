@@ -41,7 +41,7 @@ public:
     explicit GameMenu(QMenuBar* source, QWidget* parent = nullptr);
 
     // what the left panel shows; inGame adds a "Resume game" entry
-    void setContext(bool inGame, const QPixmap& icon, const QString& title, const QString& subtitle);
+    void setContext(bool inGame, bool paused, const QPixmap& icon, const QString& title, const QString& subtitle);
 
     // resets to the top level
     void open();
@@ -98,6 +98,7 @@ private:
     QList<Level> stack;
 
     bool inGame = false;
+    bool paused = false;
     QPixmap gameIcon;
     QString gameTitle;
     QString gameSubtitle;
