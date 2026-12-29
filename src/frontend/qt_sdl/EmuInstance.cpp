@@ -811,6 +811,14 @@ bool EmuInstance::loadState(const std::string& filename)
         return false;
     }
 
+    if (!vanilla->link.Fits(*nds))
+    {
+        backup->Rewind(false);
+        nds->DoSavestate(backup.get());
+        osdAddMessage(0xFFA0A0, "This savestate was made with other Platinum features on");
+        return false;
+    }
+
     // The backup was made and the state was loaded, so we can store the backup now.
     backupState = std::move(backup); // This will clean up any existing backup
     assert(backup == nullptr);
@@ -874,6 +882,18 @@ void EmuInstance::undoStateLoad()
     // but it should work.
     nds->DoSavestate(backupState.get());
     vanilla->link.StateLoaded(*nds);
+}
+
+// Before each reset: the settings, or the cartridge, may not be the same any more
+void EmuInstance::prepareVanilla()
+{
+    auto cart = nds->NDSCartSlot.GetCart();
+    const u32 before = vanilla->link.Enabled();
+    vanilla->BeforeReset(cart ? const_cast<u8*>(cart->GetROM()) : nullptr, cart ? cart->GetROMLength() : 0);
+    if (vanilla->link.Enabled() == before) return;
+    // the state to go back to was made with other features
+    savestateLoaded = false;
+    backupState = nullptr;
 }
 
 bool EmuInstance::isSoulLinkGame()
@@ -1454,7 +1474,7 @@ void EmuInstance::reset()
 
     if (consoleType == 1) ejectGBACart();
 
-    vanilla->BeforeReset();
+    prepareVanilla();
     nds->Reset();
     setBatteryLevels();
     setDateTime();
@@ -1531,7 +1551,7 @@ bool EmuInstance::bootToMenu(QString& errorstr)
     }
 
     initFirmwareSaveManager();
-    vanilla->BeforeReset();
+    prepareVanilla();
     nds->Reset();
     setBatteryLevels();
     setDateTime();
@@ -2031,6 +2051,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
             nextCart = std::move(cart);
             changeCart = true;
         }
+        vanilla->Opened(cartROM, cartROMLen);
     }
 
     cartType = 0;

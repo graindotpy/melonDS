@@ -19,7 +19,9 @@ addresses of its functions. If its build can't reach wrapdb.mesonbuild.com, put
 - `ds.py`: input, memory, savestates and screenshots of any DS game
 - `platinum.py`: this game. `ready_to_travel()` is a good start: a player on
   Route 202 with a few Pokemon. `warp()`, `give_mon()`, `give_item()`,
-  `start_battle()` and `call("AnyFunctionOfTheGame", ...)` make other ones
+  `start_battle()` and `call("AnyFunctionOfTheGame", ...)` make other ones.
+  `save()` and `continue_game()` go through the save chip
+- `linked.py`: the same with our features on, and two games that are linked
 
 A small example:
 
@@ -29,3 +31,31 @@ A small example:
     game.remove_agent()         # the test's own code is out of the game again
     game.run(900)
     game.screenshot("battle.png")
+
+## With our features, and with two players
+
+`LinkedPlatinum` is a `Platinum` with the features of `src/frontend/qt_sdl/vanilla`
+in it, run in the same order as in the emulator. New ones are built in without a
+change here. `Pair` links two of them, as players 1 and 2:
+
+    from linked import LinkedPlatinum, Pair
+    from platinum import ready_to_travel
+    rules = {"Vanilla.Rules": 1}        # as in the menu; a feature not named here is off
+    pair = Pair(ready_to_travel(1, LinkedPlatinum(rules)), ready_to_travel(2, LinkedPlatinum(rules)))
+    pair.connect()
+    pair.run(60, "up", "down")          # frames, and what each of them presses
+    pair.a.start_battle(species=399, level=5)   # b goes on too, with no button down
+    pair.delay = 20                     # frames that a message takes from now on
+    pair.lose = lambda sender, message: sender is pair.a    # drops these. None: nothing is lost
+    chip = pair.b.save_chip()
+    pair.disconnect("b")                # or both, without a name
+    pair.restart("b")                   # off and on. save=chip: with an older save
+    print(pair.shown("a"), pair.a.changes(), pair.a.log())
+
+The features' clock counts emulated frames, so runs with features are repeatable
+too. `record_writes()` and `writes()` tell what the emulator's half of the features
+wrote into the game.
+
+`test_linked.py` tests all this and the link itself, in about a minute:
+
+    cd tests/vanilla && python3 -m unittest -v test_linked

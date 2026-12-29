@@ -99,8 +99,9 @@ void VanillaHost::Opened(u8* rom, u32 len)
     link.Open(rom, len, [this](const std::string& key, int def) { return Get(key, def); });
 }
 
-void VanillaHost::BeforeReset()
+void VanillaHost::BeforeReset(u8* rom, u32 len)
 {
+    if (rom != link.ROM()) { Opened(rom, len); return; }
     link.Apply([this](const std::string& key, int def) { return Get(key, def); });
 }
 

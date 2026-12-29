@@ -45,7 +45,7 @@ public:
 
     // ---- the game ----
     void Opened(melonDS::u8* rom, melonDS::u32 len);
-    void BeforeReset();
+    void BeforeReset(melonDS::u8* rom, melonDS::u32 len);     // of the cartridge that is in now
 
     // ---- the link ----
     void Service(melonDS::NDS* nds, melonDS::u32 session, int myRole,

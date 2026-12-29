@@ -89,11 +89,18 @@ public:
     bool Apply(const Settings& settings);       // the settings may have changed: before each reset
     void Detach();                              // the cartridge is gone
     void Restarted(melonDS::NDS& nds);          // right after a reset, before the first frame
-    void StateLoaded(melonDS::NDS& nds);        // after loading a savestate
+    // Right after loading a savestate. Fits tells whether it was made with the same
+    // features on. If not, it's best taken back: characters of ours could be left in
+    // it, and it doesn't bring its copy of the save along. StateLoaded makes such a
+    // state run anyway.
+    bool Fits(const melonDS::NDS& nds) const;
+    void StateLoaded(melonDS::NDS& nds);
     void Frame(melonDS::NDS& nds);              // after every emulated frame
 
     bool IsGame() const { return isGame; }      // it is the original Platinum
     bool Active() const { return active; }      // and at least one feature is on
+    const u8* ROM() const { return rom; }
+    u32 Enabled() const { return enabled; }
     bool On(int id) const { return active && (enabled & (1u << id)) != 0; }
     bool BlocksSavestates() const;
     const std::vector<std::unique_ptr<Feature>>& Features() const { return features; }
@@ -141,7 +148,8 @@ private:
     // The menus read these three from another thread
     std::atomic<bool> isGame { false }, active { false };
     std::atomic<u32> enabled { 0 };     // bit n: feature n
-    bool running = false;
+    bool running = false;       // and the game has started them
+    bool gameOpen = false;      // it is the game, and an emulator runs it
     u32 build = 0;              // of all our code
     std::map<std::string, int> settings;
     u8* rom = nullptr;          // the cartridge's, with the changes in it

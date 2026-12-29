@@ -119,6 +119,14 @@ class Platinum(DS):
         return (processes >> 24 == 2 and self.u32(processes) != 0 and self.u32(processes + 4) == 0
                 and self.u32(fs + 0x10) == 0 and self.u32(fs + 0x68) != 0)
 
+    def continue_game(self):
+        """From switching it on to walking around, with what is on the save chip"""
+        for _ in range(80):
+            if self.walking():
+                return
+            self.press("a", 4, 26)
+        raise TimeoutError("there was nothing to continue")
+
     def save_body(self):
         """All that a save consists of, as it is in memory now"""
         return self.read(self.u32(self.sym("sSaveDataPtr")) + 0x14, 0x20000)
@@ -140,14 +148,14 @@ class Platinum(DS):
         self.write(self.site, bl(self.site, self.sym("PlayTime_IncrementTimer")))
         self.write(AGENT, bytes(GUEST - AGENT))       # a battle it started still needs the rest
 
-    def call(self, function, *args):
+    def call(self, function, *args, timeout=600):
         """Has the game call one of its functions, by name or address"""
         if isinstance(function, str):
             function = self.guest.get(function) or self.sym(function)
         args = [a & 0xFFFFFFFF for a in args] + [0] * (10 - len(args))
         self.write(BOX + 4, struct.pack("<10I", *args))
         self.w32(BOX, function | 1)
-        self.until("the call", lambda: self.u32(BOX) == 0, 600)
+        self.until("the call", lambda: self.u32(BOX) == 0, timeout)
         return self.u32(BOX + 4)
 
     def add_guest(self, source):
@@ -172,6 +180,11 @@ class Platinum(DS):
     def give_item(self, name, count=1):
         bag = self.call("SaveData_GetBag", self.call("SaveData_Ptr"))
         return self.call("Bag_TryAddItem", bag, enum("items")[name], count, 11)
+
+    def save(self):
+        """Saves like the game's menu does. Takes up to 1400 frames."""
+        if not self.call("FieldSystem_Save", self.field, timeout=5000):
+            raise ValueError("the game couldn't save")
 
     def start_battle(self, trainer=0, species=0, level=0):
         """Against a trainer by number, or a wild Pokemon. remove_agent() can
@@ -241,9 +254,10 @@ def new_game(seed=1):
     return state
 
 
-def ready_to_travel(seed=1):
-    """A game on Route 202 with three Pokemon, balls and potions"""
-    game = Platinum()
+def ready_to_travel(seed=1, game=None):
+    """A game on Route 202 with three Pokemon, balls and potions. In a console
+    of its own, or in the one that is given."""
+    game = game or Platinum()
     game.load(new_game(seed))
     game.install_agent()
     for species, level in ((387, 12), (396, 14), (403, 13)):
