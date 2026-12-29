@@ -39,7 +39,7 @@ enum { STATUS = 0, LOCAL_ID = 2, GRAPHICS = 4, FACING = 10, X_PREV = 22, Y_PREV 
 
 #define NEAR 14             // tiles: a little more than the screen shows
 #define FAR 18
-#define TEXTURE_ROOM 0x4000 // the most that one player's picture can need, and some to spare
+#define TEXTURE_ROOM 0x3000 // the most that one player's picture needs (walking; the others are smaller)
 #define TEXTURE_PAUSE 8     // frames between two of them, as they load a bit later
 #define START_DELAY 3       // frames, so that uneven delivery doesn't make them stop and go
 #define SETTLE 12           // frames of standing in the wrong place before they're moved
@@ -77,6 +77,9 @@ static int isMove(int action)
 {
     return (action >= 4 && action < 60) || (action >= 76 && action < 100);
 }
+
+// Steps on the spot
+static int isBump(int action) { return action >= 24 && action < 40; }
 
 // How many tiles it goes. Down a ledge it is two, one after the other
 static int tilesOf(int action)
@@ -238,7 +241,8 @@ static void follow(Ghost* g, const MpPlayer* p)
     uint32_t st;
 
     if (isSurf(g->graphics) && !g->mount) g->mount = SurfBegin(o, 0, 0, (int)o[FACING], 1);
-    if (!ActionFinished(o)) { g->wait = 0; return; }
+    // Bumping into a wall is long, and nobody needs to see its end once they walk on
+    if (!ActionFinished(o) && !(isBump((int)o[ACTION]) && g->done != p->stepCount)) { g->wait = 0; return; }
 
     if (p->stepCount - g->done > MP_STEPS / 2) g->done = p->stepCount;     // too far behind: jump ahead
     while (g->done != p->stepCount)

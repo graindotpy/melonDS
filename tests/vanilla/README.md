@@ -20,7 +20,10 @@ addresses of its functions. If its build can't reach wrapdb.mesonbuild.com, put
 - `platinum.py`: this game. `ready_to_travel()` is a good start: a player on
   Route 202 with a few Pokemon. `warp()`, `give_mon()`, `give_item()`,
   `start_battle()` and `call("AnyFunctionOfTheGame", ...)` make other ones.
-  `save()` and `continue_game()` go through the save chip
+  `save()` and `continue_game()` go through the save chip. `quiet()` keeps the
+  story, wild Pokemon and trainers away, `become("CYCLING")`, `place()` and
+  `fish()` act on the player, `characters()` lists who is on the map, and
+  `free_memory()`, `sprites()` and `mounts()` help to find leaks
 - `linked.py`: the same with our features on, and two games that are linked
 
 A small example:
@@ -59,3 +62,8 @@ wrote into the game.
 `test_linked.py` tests all this and the link itself, in about a minute:
 
     cd tests/vanilla && python3 -m unittest -v test_linked
+
+`test_multiplayer.py` lets two players see each other in the overworld, in about
+five minutes, or one if its classes run side by side. For a long search for leaks:
+
+    VANILLA_CHANGES=120 python3 -m unittest test_multiplayer.Leaks.test_many_map_changes
