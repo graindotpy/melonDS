@@ -42,7 +42,7 @@ An option can bring its own changes to the game, so that they are only there whe
 it is on: put them in a part with `VP_CALL_PART(n, ...)` and name the parts that
 the settings ask for in `Feature::Parts`. `guest/items.c` does this.
 
-## Rules
+## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
   places named in `GameWrites()`, with `Context::WriteGame`.
@@ -64,3 +64,8 @@ the settings ask for in `Feature::Parts`. `guest/items.c` does this.
 Messages arrive in order. `PeerJoined` comes when a player appears, when their
 game restarts and when anything was lost, so send the full state from there and
 only changes after that. Keep a message under `kMaxMessage` bytes.
+
+## The features
+
+- `multiplayer`: players see each other in the overworld
+- `rules`: the soul link rules, see [RULES.md](RULES.md)

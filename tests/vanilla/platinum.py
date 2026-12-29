@@ -191,7 +191,8 @@ class Platinum(DS):
         come right after it."""
         source = _BATTLE
         for name in ("FieldTask_GetState", "FieldTask_GetEnv", "Encounter_NewVsTrainer",
-                     "Encounter_NewVsSpeciesAtLevel", "FieldSystem_CreateTask"):
+                     "Encounter_NewVsSpeciesAtLevel", "FieldSystem_CreateTask",
+                     "FieldTask_StartBlackOutFromBattle"):
             source = source.replace("@" + name, "%#x" % (self.sym(name) | 1))
         self.add_guest(source)
         self.call("start_battle", self.field, trainer, species, level)
@@ -204,7 +205,12 @@ int battle(void *task)
 {
     int *state = ((int *(*)(void *))@FieldTask_GetState)(task);
     struct Env *env = ((struct Env *(*)(void *))@FieldTask_GetEnv)(task);
-    if ((*state)++ != 0) return 1;
+    int now = (*state)++;
+    if (now == 1 && (env->result == 2 || env->result == 3)) {   /* lost, or nobody won */
+        ((void (*)(void *))@FieldTask_StartBlackOutFromBattle)(task);
+        return 0;
+    }
+    if (now != 0) return 1;
     if (env->trainer)
         ((void (*)(void *, int, int, int, int, int *))@Encounter_NewVsTrainer)(task, env->trainer, 0, 0, 11, &env->result);
     else
