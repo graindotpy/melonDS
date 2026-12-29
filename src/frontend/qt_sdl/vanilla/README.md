@@ -36,7 +36,8 @@ emulator uses.
 2. `python3 guest/build.py <name>` writes `blobs/<name>.h`. Commit both. It needs
    `gcc-arm-none-eabi`. `--check` tells whether they still match.
 3. `<Name>.cpp` with the `Feature`, a line each in `Features.h` and `Features.cpp`,
-   and the file in `../CMakeLists.txt`. `Multiplayer.cpp` is an example. The switch and options show up in the menu by themselves.
+   and the file in `../CMakeLists.txt`. `Multiplayer.cpp` is an example. The switch and
+   options show up in the menu by themselves, also an option that is a file (`Option::file`).
 
 An option can bring its own changes to the game, so that they are only there when
 it is on: put them in a part with `VP_CALL_PART(n, ...)` and name the parts that
@@ -69,3 +70,25 @@ only changes after that. Keep a message under `kMaxMessage` bytes.
 
 - `multiplayer`: players see each other in the overworld
 - `rules`: the soul link rules, see [RULES.md](RULES.md)
+
+## Following Pokemon
+
+The first Pokemon of the party that can fight walks behind its player, and the
+others see it too. It isn't one of the game's characters but only a picture that
+`guest/followers.c` draws along with them, so collisions, scripts, trainers and
+the save file have nothing to notice. It goes where its player went, one tile
+behind, or almost two for the biggest, which would hide the player. It isn't
+there while the player surfs or cycles, in the Underground, in wireless rooms,
+in the Distortion World and in the two gyms where the floor itself moves
+(Canalave and Sunyshore), and it makes way when another character stands on its
+tile. It has no reflection on shiny floors.
+
+The original has walking pictures for only a few species. `FollowerArt` reads
+all of them from a modded copy that the player picks in the menu, when the game
+starts. Without that file it shows the icons of the party screen, which the
+original has for every species. Each player's own files are used for both
+Pokemon: only the species, form, gender and shininess go over the link. The
+pictures go to video memory bank D, which the overworld leaves unused. If the
+game itself claims that bank for a scene, the followers are gone until it is
+free again. There is room for two, so with more than two players only the first
+one nearby has a follower.

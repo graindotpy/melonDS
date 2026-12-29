@@ -236,7 +236,7 @@ bool Link::Apply(const Settings& get)
     {
         const int on = get(f->Key(), f->OnByDefault() ? 1 : 0);
         settings[f->Key()] = on;
-        for (const Option& o : f->Options()) settings[o.key] = get(o.key, o.def);
+        for (const Option& o : f->Options()) if (o.file.empty()) settings[o.key] = get(o.key, o.def);
         const u32 has = on ? f->Parts([this](const std::string& key) { return settings[key]; }) : 0;
         if (!has) continue;
         want |= 1u << f->Id();
@@ -396,6 +396,7 @@ bool Link::PatchMemory(NDS& nds)
         for (u32 i = 0; i < around * 2 + size && same; i++)
         {
             const u32 at = h.address - around + i, off = h.romOffset - around + i;
+            if (!RomOffset(rom, romLen, h.overlay, at, 1)) continue;    // before the start of the overlay, or past its end
             bool ours = false;
             for (const Change& o : hooks) ours |= off >= o.romOffset && off < o.romOffset + o.before.size();
             if (!ours) same = nds.MainRAM[at & nds.MainRAMMask] == rom[off];
@@ -744,6 +745,15 @@ int Context::Setting(const std::string& key) const
     return (it != link.settings.end()) ? it->second : 0;
 }
 
+std::string Context::FilePath(const std::string& key) const { return link.host.FilePath(key); }
+u32 Context::GameSize() const { return link.rom ? link.romLen : 0; }
+bool Context::ReadGame(u32 offset, void* out, u32 len) const
+{
+    const u32 size = GameSize();
+    if (offset > size || len > size - offset) return false;
+    memcpy(out, link.rom + offset, len);
+    return true;
+}
 u32 Context::NowMs() const { return link.host.NowMs(); }
 void Context::Show(const std::string& text) const { link.host.Show(text); }
 void Context::Log(const std::string& text) const { link.host.Log(text); }

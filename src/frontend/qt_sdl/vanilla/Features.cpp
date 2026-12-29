@@ -29,6 +29,7 @@ std::vector<std::unique_ptr<Feature>> Link::AllFeatures()
     list.push_back(MakeItems());
     list.push_back(MakeHms());
     list.push_back(MakeRules());
+    list.push_back(MakeFollowers());
     return list;
 }
 

@@ -27,7 +27,8 @@
 #define VP_ITEMS_BASE       0x023C1000
 #define VP_ITEMS_SIZE       0x4000
 #define VP_FOLLOWERS_BASE   0x023C5000
-#define VP_FOLLOWERS_SIZE   0x18000
+#define VP_FOLLOWERS_SIZE   0x8000
+// 0x023CD000 to 0x023DD000 is spare
 #define VP_HMS_BASE         0x023DD000
 #define VP_HMS_SIZE         0x3000
 #define VP_FREE_START       0x023B1000

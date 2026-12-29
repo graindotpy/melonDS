@@ -56,6 +56,8 @@ set(SOURCES_QT_SDL
     vanilla/Hms.cpp
     vanilla/Rules.cpp
     vanilla/RulesPokemon.cpp
+    vanilla/Followers.cpp
+    vanilla/FollowerArt.cpp
     VanillaHost.cpp
     CameraManager.cpp
     AboutDialog.cpp
