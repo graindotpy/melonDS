@@ -52,6 +52,7 @@ set(SOURCES_QT_SDL
     vanilla/Link.cpp
     vanilla/Features.cpp
     vanilla/Multiplayer.cpp
+    vanilla/Hms.cpp
     VanillaHost.cpp
     CameraManager.cpp
     AboutDialog.cpp
