@@ -168,6 +168,7 @@ private:
     u32 lastHello = 0;
     bool helloDue = true;
     std::map<int, RemotePeer> peers;
+    bool compareDue = false;    // with no feature on, nothing else looks at the differences
     std::string told;           // the last warning about a difference, so it's shown once
 
     bool recordWrites = false;

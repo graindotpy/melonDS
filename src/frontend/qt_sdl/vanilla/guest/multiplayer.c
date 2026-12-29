@@ -57,7 +57,7 @@ typedef struct
 static MpBox box VP_SECTION(".vpshared");
 static Ghost ghosts[MP_PLAYERS];
 static uint32_t sinceField, texturePause;
-static struct { int16_t x, z, map; uint8_t action, step, valid; } last;
+static struct { int16_t x, z; uint8_t action, step, valid, tiles; } last;   // tiles moved in this action
 
 static int isSurf(int graphics) { return graphics == 178 || graphics == 179; }
 
@@ -76,6 +76,12 @@ static int isPlayerGraphics(int graphics)
 static int isMove(int action)
 {
     return (action >= 4 && action < 60) || (action >= 76 && action < 100);
+}
+
+// How many tiles it goes. Down a ledge it is two, one after the other
+static int tilesOf(int action)
+{
+    return (action >= 56 && action < 60) ? 2 : (action == 94 || action == 95) ? 3 : 1;
 }
 
 static int spaceOf(int map)
@@ -101,6 +107,7 @@ static void report(const uint32_t* field)
     const uint32_t st = me[STATUS];
     const int map = *(const int*)field[7], action = (int)me[ACTION], step = (int)me[STEP];
     const int x = (int)me[X], z = (int)me[Z];
+    const int moved = last.valid && (x != last.x || z != last.z);
     int started;
 
     box.writing = 1;
@@ -117,7 +124,7 @@ static void report(const uint32_t* field)
     started = (st & ST_ACTION) && !(st & ST_ACTION_DONE) && isMove(action)
         && (!last.valid || action != last.action || step < last.step
             // the same again, seen late both times. After step 0 the position changes in any case
-            || (step == last.step && (x != last.x || z != last.z || map != last.map)));
+            || (step == last.step && moved && last.tiles >= tilesOf(action)));
     if (started)
     {
         MpStep* m = &box.own.steps[box.own.stepCount % MP_STEPS];
@@ -130,13 +137,14 @@ static void report(const uint32_t* field)
         m->y = (int16_t)(late ? me[Y_PREV] : me[Y]);
         m->z = (int16_t)(late ? me[Z_PREV] : me[Z]);
         box.own.stepCount++;
+        last.tiles = (uint8_t)late;
     }
+    else if (moved) last.tiles++;
     last.valid = (st & ST_ACTION) && !(st & ST_ACTION_DONE);
     last.action = (uint8_t)action;
     last.step = (uint8_t)step;
     last.x = (int16_t)x;
     last.z = (int16_t)z;
-    last.map = (int16_t)map;
 
     s->x = (int16_t)x;
     s->y = (int16_t)me[Y];
@@ -255,9 +263,10 @@ static void follow(Ghost* g, const MpPlayer* p)
     if (s->flags & MP_HIDDEN) st |= ST_HIDE;
     o[STATUS] = st;
     SetOnBridge(o, (s->flags & MP_BRIDGE) != 0);
-    if ((int)o[X] != s->x || (int)o[Z] != s->z)
+    if ((int)o[X] != s->x || (int)o[Y] != s->y || (int)o[Z] != s->z)
     {
-        // on their way, so the next step should be here any moment
+        // on their way, so the next step should be here any moment. The height
+        // alone changes when they jump ashore
         if (g->wrong++ < SETTLE) return;
         SetPosDir(o, s->x, s->y, s->z, s->dir & 3);
     }
