@@ -193,6 +193,7 @@ Link::Block Link::BlockOf(int id)
     case VP_ID_ITEMS:       return { VP_ITEMS_BASE, VP_ITEMS_SIZE };
     case VP_ID_FOLLOWERS:   return { VP_FOLLOWERS_BASE, VP_FOLLOWERS_SIZE };
     case VP_ID_HMS:         return { VP_HMS_BASE, VP_HMS_SIZE };
+    case VP_ID_MENU:        return { VP_MENU_BASE, VP_MENU_SIZE };
     }
     return {};
 }

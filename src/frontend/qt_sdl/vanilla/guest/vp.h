@@ -19,7 +19,9 @@
 #define VP_CORE_BASE        0x023B1000
 #define VP_CORE_SIZE        0x1000
 #define VP_MULTIPLAYER_BASE 0x023B2000
-#define VP_MULTIPLAYER_SIZE 0x7000
+#define VP_MULTIPLAYER_SIZE 0x2000
+#define VP_MENU_BASE        0x023B4000
+#define VP_MENU_SIZE        0x5000
 #define VP_RULES_BASE       0x023B9000
 #define VP_RULES_SIZE       0x8000
 #define VP_ITEMS_BASE       0x023C1000
@@ -39,6 +41,7 @@ enum
     VP_ID_ITEMS = 3,
     VP_ID_FOLLOWERS = 4,
     VP_ID_HMS = 5,
+    VP_ID_MENU = 6,
     VP_ID_COUNT
 };
 
