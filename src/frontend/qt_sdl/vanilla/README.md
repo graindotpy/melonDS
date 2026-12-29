@@ -44,6 +44,29 @@ it is on: put them in a part with `VP_CALL_PART(n, ...)` and name the parts that
 the settings ask for in `Feature::Parts`. `guest/items.c` does this.
 
 ## Rules for the code
+## The quick menu
+
+Select opens it wherever the X menu would open, except while a road sign is being
+shown. `guest/menu.c` runs it as a field
+task of the game, so it can't come up in battles, conversations or scenes. What a
+player should know:
+
+- **Infinite Repel** follows the rule of a normal Repel: wild Pokemon weaker than
+  the first one that can fight stay away. It is remembered in `<save>.menu`. The
+  Repel steps in the save aren't touched, so a normal Repel still says when it ends.
+- **Give a status** follows the game's immunities. The turns of sleep are those the
+  Pokemon can't move in battle.
+- **Level all** raises party and boxes to the cap of the "items" feature, and never
+  lowers anyone. Without a cap it does nothing. It then offers the evolutions the
+  party skipped. For those in the boxes there is **Evolve**, once they are out.
+- **Relearn a move** has every move the Pokemon could have learned by levelling up
+  so far, also as its earlier evolutions. The game doesn't keep a record of moves
+  from TMs or as an Egg, so those aren't in it.
+- Eggs, and Pokemon that are dead by the soul link rules, are never healed, given a
+  status, raised or evolved.
+- It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also
+  in the Distortion World and the Safari Zone.
+
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
   places named in `GameWrites()`, with `Context::WriteGame`.
