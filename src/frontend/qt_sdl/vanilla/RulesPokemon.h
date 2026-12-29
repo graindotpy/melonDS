@@ -33,7 +33,7 @@ namespace Vanilla
 
 struct SavedPokemon
 {
-    u32 pid = 0, otid = 0;
+    u32 pid = 0, otid = 0, species = 0;
     int box = -1;           // -1: in the party
     int key = 0;            // which of the friend's it is linked with, or 0: see RulesKey
     bool dead = false;
@@ -42,7 +42,8 @@ struct SavedPokemon
 };
 
 // The two players' Pokemon with the same key are linked. 1 to 143 are areas:
-// caught there. Then come those that both get in the same way.
+// caught there. Then come those that both get in the same way. A Shedinja has
+// none: it comes along when a Nincada evolves, and that one is linked already.
 enum RulesKey
 {
     kKeyNone = 0,
