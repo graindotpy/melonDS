@@ -44,13 +44,14 @@ the settings ask for in `Feature::Parts`. `guest/items.c` does this.
 
 ## The quick menu
 
-Select opens it wherever the X menu would open. `guest/menu.c` runs it as a field
+Select opens it wherever the X menu would open, except while a road sign is being
+shown. `guest/menu.c` runs it as a field
 task of the game, so it can't come up in battles, conversations or scenes. What a
 player should know:
 
 - **Infinite Repel** follows the rule of a normal Repel: wild Pokemon weaker than
   the first one that can fight stay away. It is remembered in `<save>.menu`. The
-  Repel steps in the save aren't touched.
+  Repel steps in the save aren't touched, so a normal Repel still says when it ends.
 - **Give a status** follows the game's immunities. The turns of sleep are those the
   Pokemon can't move in battle.
 - **Level all** raises party and boxes to the cap of the "items" feature, and never

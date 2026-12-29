@@ -360,6 +360,7 @@ static int backToMap(void)
     MapObjectMan_PauseAllMovement(field->mapObjects);
     FieldTransition_FadeIn(task);
     NEXT_FRAME;
+    NEXT_FRAME;         // or a message that follows shows up half drawn
     END_STEPS;
 }
 
@@ -552,26 +553,29 @@ static int usePC(void)
 }
 
 // ---- evolutions that were missed ---------------------------------------------
-static int evolutionType;
+// Some depend on the time of day. So what was asked about, or checked, is kept here
+// and is what happens, however long the answer takes.
+static int evolutionType, evolutionTarget;
 
 static int evolutionOf(Mon* mon)
 {
     evolutionType = 0;
-    return Pokemon_GetEvolutionTargetSpecies(party(), mon, 0, MapHeader_GetMapEvolutionMethod(field->location[0]),
+    evolutionTarget = Pokemon_GetEvolutionTargetSpecies(party(), mon, 0, MapHeader_GetMapEvolutionMethod(field->location[0]),
         &evolutionType);
+    return evolutionTarget;
 }
 
-// The game's evolution screen for `slot`, with the map already gone
+// The game's evolution screen for `slot`, into what evolutionOf() found last, with
+// the map already gone
 static int evolve(void)
 {
     static void* scene;
     void* save = field->save;
-    int species;
     STEPS;
-    species = evolutionOf(picked());
+    if (!evolutionTarget) goto done;        // the game would make it nothing at all
     Sound_StopWaveOutAndSequences();
     Heap_Create(HEAP_APPLICATION, HEAP_EVOLUTION, HEAP_EVOLUTION_SIZE);
-    scene = Evolution_Begin(party(), picked(), species, SaveData_GetOptions(save), PokemonSummaryScreen_ShowContestData(save),
+    scene = Evolution_Begin(party(), picked(), evolutionTarget, SaveData_GetOptions(save), PokemonSummaryScreen_ShowContestData(save),
         SaveData_GetPokedex(save), SaveData_GetBag(save), SaveData_GetGameRecords(save), SaveData_GetPoketch(save),
         evolutionType, 1, HEAP_EVOLUTION);
     WAIT(Evolution_IsDone(scene));
@@ -580,6 +584,7 @@ static int evolve(void)
     Sound_StopBGM(MUSIC_EVOLUTION, 0);
     Sound_SetScene(0);
     FieldBGM_PlayEffectiveForMapHeader(field, field->location[0]);
+done:
     END_STEPS;
 }
 
@@ -707,7 +712,7 @@ static int levelAll(void)
             begin("");
             putName(picked());
             put(" can evolve into\n");
-            putSpecies(evolutionOf(picked()));
+            putSpecies(evolutionTarget);
             put(". Evolve it now?");
             WAIT(ask());
             if (!yes) break;
@@ -884,6 +889,7 @@ static int onFieldInput(const void* input, Field* fieldSystem)
 {
     int state;
     if (FieldInput_Process(input, fieldSystem)) return 1;
+    if (fieldSystem->task) return 0;        // the Distortion World may have started one all the same
     // Select does nothing here in the original
     if (!(pressedKeys & KEY_SELECT) || (heldKeys & (KEY_A | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_START))) return 0;
     state = PlayerAvatar_GetPlayerMoveState(fieldSystem->player);

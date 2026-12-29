@@ -23,7 +23,7 @@ from platinum import GUEST, Platinum, enum, ready_to_travel
 VANILLA = pathlib.Path(__file__).resolve().parents[2] / "src/frontend/qt_sdl/vanilla"
 BLOCK, BLOCK_END = 0x023B4000, 0x023B9000
 MON, BOX_MON = 236, 136         # bytes of a Pokemon in the party and in a box
-PID, SPECIES, ITEM, EXP, MOVE, MOVE_PP, PP_UPS, IS_EGG, FORM = 0, 5, 6, 8, 54, 58, 62, 76, 112
+PID, SPECIES, ITEM, EXP, FRIENDSHIP, MOVE, MOVE_PP, PP_UPS, IS_EGG, FORM = 0, 5, 6, 8, 9, 54, 58, 62, 76, 112
 RULES_MARK, STATUS, LEVEL, HP, MAX_HP = 114, 160, 161, 163, 164
 DEAD = 0xD1ED                   # the soul link rules' mark, guest/rules.h
 GYMS = {"Vanilla.Items": 1, "Vanilla.LevelCap": 1, "Vanilla.InfiniteCandies": 0, "Vanilla.TradeEvolutions": 1,
@@ -463,6 +463,35 @@ class LevelAll(unittest.TestCase):
         species = enum("species")
         self.assertEqual([me.get(me.mon(n), SPECIES) for n in range(3)],
                          [species["SPECIES_" + n] for n in ("CATERPIE", "BUTTERFREE", "CATERPIE")])
+
+
+    def test_night_falls_during_the_question(self):
+        me = Player()
+        table = self.times_of_day(me)
+        me.set_party(me.make("RIOLU", 5, FRIENDSHIP=255), me.make("TAUROS", 30))
+        me.game.write(table, bytes([1] * 24))       # always day
+        me.open()
+        me.pick("Level")
+        me.answer(True)
+        me.through()
+        self.assertEqual(me.message(), "RIOLU can evolve into\nLUCARIO. Evolve it now?")
+        me.game.write(table, bytes([3] * 24))       # always night
+        me.answer(True)
+        for _ in range(400):
+            if me.list_open():
+                break
+            me.game.press("a", 3, 13)
+        self.assertEqual(me.get(me.mon(0), SPECIES), enum("species")["SPECIES_LUCARIO"])
+        me.close()
+
+    def times_of_day(self, me):
+        """Where the game keeps which hour is morning, day or night"""
+        start = me.game.sym("TimeOfDayForHour")
+        for at in range(start, start + 64, 4):
+            table = me.game.u32(at)
+            if table >> 24 == 2 and me.game.read(table, 24) == bytes([4] * 4 + [0] * 6 + [1] * 7 + [2] * 3 + [3] * 4):
+                return table
+        raise ValueError("no table")
 
 
 def learnset(me, species, form=0):
