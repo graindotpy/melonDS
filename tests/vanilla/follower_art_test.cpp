@@ -18,9 +18,7 @@
 
 // Tests FollowerArt on its own, with made-up game files.
 //
-//   g++ -std=c++17 -O1 -fsanitize=address,undefined -I src/frontend/qt_sdl -o /tmp/art_test
-//       test/follower/art_test.cpp src/frontend/qt_sdl/FollowerArt.cpp
-//   /tmp/art_test
+//   ninja -C build follower-art-test && build/follower-art-test
 
 #include <cstdio>
 #include <cstring>

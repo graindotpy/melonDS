@@ -22,9 +22,7 @@ enum { FS_SAVE = 3, FS_LOCATION = 7, FS_OBJECTS = 14, FS_PLAYER = 15, FS_EFFECTS
 #define PlayerState    ((int (*)(const void* avatar))VP_FN(0x0205EB74))     // PlayerAvatar_GetPlayerState: 0 on foot
 #define MaxObjects     ((int (*)(const void* man))VP_FN(0x02062824))
 #define FirstObject    ((const MapObj* (*)(const void* man))VP_FN(0x02062878))
-#define PartyOf        ((void* (*)(void* save))VP_FN(0x0207A268))           // SaveData_GetParty
-#define PartyCount     ((int (*)(const void* party))VP_FN(0x0207A0F8))
-#define PartyMember    ((void* (*)(void* party, int slot))VP_FN(0x0207A0FC))
+#define PartyOf        ((uint32_t* (*)(void* save))VP_FN(0x0207A268))       // SaveData_GetParty
 #define MonValue       ((uint32_t (*)(void* mon, int what, void* out))VP_FN(0x02074470))
 #define IsShiny        ((int (*)(void* mon))VP_FN(0x02075E0C))
 enum { MON_SPECIES = 5, MON_IS_EGG = 76, MON_GENDER = 111, MON_FORM = 112, MON_HP = 163 };
@@ -63,19 +61,22 @@ typedef struct
 static FoBox box VP_SECTION(".vpshared");
 static Follower followers[FO_SLOTS];
 static const uint32_t* fieldNow;        // the game's FieldSystem, between its own work and the drawing
-static uint32_t ticks;
+static uint32_t ownKey, partySum;
+static uint8_t partySeen;
 static volatile uint8_t bankOurs;
 
 static int abs32(int v) { return v < 0 ? -v : v; }
 
 // ---- pictures ------------------------------------------------------------
-// Video memory bank D (128 KB) is free in the overworld: it is used for
-// pictures of the overworld by some other parts of the game and by a few
-// scenes. The game's own list says who has it, and we step back for anybody.
+// Video memory bank D (128 KB) is normally free in the overworld. A few scenes
+// use it, and so does everything wireless, the Underground included: the other
+// processor runs its driver from there. The game keeps two lists of who has a
+// bank, and we step back for anybody.
 
 #define VRAMCNT_D (*(volatile uint8_t*)0x04000243)
 #define BANK_D ((volatile uint32_t*)0x06860000)
 #define BANK_LIST ((const volatile uint16_t*)0x021CCBA0)    // gGXState: a bit per bank for each of 13 uses
+#define BANKS_LOCKED (*(const volatile uint32_t*)0x021CCFE8) // OSi_vramExclusive: a bit per bank for the wireless driver
 #define D_OFF 0x00
 #define D_LCDC 0x80
 #define D_TEXTURE3 0x9B                 // the last quarter of the texture memory
@@ -84,6 +85,7 @@ static int abs32(int v) { return v < 0 ? -v : v; }
 static int bankFree(void)
 {
     int i;
+    if (BANKS_LOCKED & 8) return 0;
     for (i = 0; i < 13; i++) if (BANK_LIST[i] & 8) return 0;
     return 1;
 }
@@ -281,23 +283,42 @@ static int taken(const uint32_t* fs, const Vec* at, const MapObj* owner)
 
 // ---- which Pokemon -------------------------------------------------------
 
-static uint32_t firstAble(void* save)
+// The game's Party: a limit, a count, and up to 6 Pokemon. Each starts with its
+// personality and the checksum of what it is, and has its HP further on
+#define MON_WORDS (0xEC / 4)
+#define MON_HP_WORD (0x8E / 4)
+
+static uint32_t firstAble(uint32_t* party)
 {
-    void* party = PartyOf(save);
-    const int count = PartyCount(party);
-    int i;
+    const uint32_t count = party[1];
+    uint32_t i;
     for (i = 0; i < count && i < 6; i++)
     {
-        void* mon = PartyMember(party, i);
-        uint32_t species, form;
+        void* mon = party + 2 + i * MON_WORDS;
+        uint32_t species;
         if (MonValue(mon, MON_IS_EGG, 0) || !MonValue(mon, MON_HP, 0)) continue;
         species = MonValue(mon, MON_SPECIES, 0);
-        form = MonValue(mon, MON_FORM, 0);
         if (!species || species > 493) continue;
-        return species | (form & 0xFF) << 16 | (MonValue(mon, MON_GENDER, 0) == 1 ? FO_FEMALE : 0)
+        return species | (MonValue(mon, MON_FORM, 0) & 0xFF) << 16 | (MonValue(mon, MON_GENDER, 0) == 1 ? FO_FEMALE : 0)
             | (IsShiny(mon) ? FO_SHINY : 0);
     }
     return 0;
+}
+
+// The game takes a while to decode a Pokemon, so only look again after a change
+static void lookAtParty(void* save)
+{
+    uint32_t* party = PartyOf(save);
+    uint32_t sum = party[1], i;
+    for (i = 0; i < 6; i++)
+    {
+        const uint32_t* mon = party + 2 + i * MON_WORDS;
+        if (i < party[1]) sum = ((sum * 33 ^ mon[0]) * 33 ^ mon[1]) * 33 ^ mon[MON_HP_WORD];
+    }
+    if (sum == partySum && partySeen) return;
+    partySum = sum;
+    partySeen = 1;
+    ownKey = firstAble(party);
 }
 
 // Places where nothing can follow: the Underground, wireless rooms and the Distortion World
@@ -391,7 +412,7 @@ static void follow(const uint32_t* fs, int slot, const MapObj* owner, uint32_t k
     else { f->points = 0; f->back = 0; }
 
     // A different one comes when this one is gone
-    if (key && key != f->key && !f->grown) load(f, key);
+    if (f->points && key != f->key && !f->grown) load(f, key);
     if (key != f->key || !loaded(f)) show = 0;
 
     if (show)
@@ -411,54 +432,62 @@ static void follow(const uint32_t* fs, int slot, const MapObj* owner, uint32_t k
     else if (f->grown) f->grown--;
 }
 
+static const MapObj* findObject(const uint32_t* fs, uint32_t id)
+{
+    const MapObj* o = FirstObject((const void*)fs[FS_OBJECTS]);
+    int n = MaxObjects((const void*)fs[FS_OBJECTS]);
+    for (; id && n > 0; n--, o += OBJECT_WORDS)
+        if ((o[STATUS] & ST_USED) && o[LOCAL_ID] == id) return o;
+    return 0;
+}
+
+// What the other players should know about ours
+static void report(void)
+{
+    Follower* f = &followers[0];
+    FoPlace own = { 0 };
+    own.key = ownKey;
+    if (f->points) own.flags = FO_THERE;
+    if (f->points > 1 && f->grown == GROWN && f->rest > 2)
+    {
+        const Vec* player = &point(f, f->points - 1)->at;
+        own.flags |= FO_AT_REST;
+        own.dx = (int8_t)((f->at.x - player->x) / ONE);
+        own.dy = (int8_t)((f->at.y - player->y) / ONE);
+        own.dz = (int8_t)((f->at.z - player->z) / ONE);
+        own.dir = f->dir;
+    }
+    box.own = own;
+}
+
 static void onDraw(void)
 {
     const uint32_t* fs = fieldNow;
-    int i;
+    int i, place, onFoot;
     ((void (*)(void))VP_FN(0x02020C08))();      // BillboardLists_Draw
     if (!fs) return;
     fieldNow = 0;
     if (!fs[FS_OBJECTS] || !fs[FS_PLAYER] || !fs[FS_LOCATION]) return;
-    {
-        const MapObj* me = PlayerObject((const void*)fs[FS_PLAYER]);
-        const MapObj* friend = 0;
-        const int place = isPlace(*(const int*)fs[FS_LOCATION]);
-        static uint32_t key;
-        Follower* f = &followers[0];
 
-        if (ticks++ % 8 == 0) key = firstAble((void*)fs[FS_SAVE]);
-        follow(fs, 0, place && PlayerState((const void*)fs[FS_PLAYER]) == 0 ? me : 0, key, 0);
+    lookAtParty((void*)fs[FS_SAVE]);
+    place = isPlace(*(const int*)fs[FS_LOCATION]);
+    onFoot = PlayerState((const void*)fs[FS_PLAYER]) == 0;
+    follow(fs, 0, place && onFoot ? PlayerObject((const void*)fs[FS_PLAYER]) : 0, ownKey, 0);
+    follow(fs, 1, place && (box.other.flags & FO_THERE) ? findObject(fs, box.otherId) : 0, box.other.key, &box.other);
+    report();
 
-        if (box.otherId && place)
-        {
-            const MapObj* o = FirstObject((const void*)fs[FS_OBJECTS]);
-            int n = MaxObjects((const void*)fs[FS_OBJECTS]);
-            for (; n > 0; n--, o += OBJECT_WORDS)
-                if ((o[STATUS] & ST_USED) && o[LOCAL_ID] == box.otherId) { friend = o; break; }
-        }
-        follow(fs, 1, box.other.flags & FO_THERE ? friend : 0, box.other.key, &box.other);
-
-        {
-            const Point* p = point(f, f->points - 1);
-            FoPlace own = { 0 };
-            own.key = key;
-            if (f->points) own.flags = FO_THERE;
-            if (f->points > 1 && f->grown == GROWN && f->rest > 2)
-            {
-                own.flags |= FO_AT_REST;
-                own.dx = (int8_t)((f->at.x - p->at.x) / ONE);
-                own.dy = (int8_t)((f->at.y - p->at.y) / ONE);
-                own.dz = (int8_t)((f->at.z - p->at.z) / ONE);
-                own.dir = f->dir;
-            }
-            box.own = own;
-        }
-    }
+    box.drawn = 0;
     for (i = 0; i < FO_SLOTS; i++)
-        if (followers[i].grown > GROWN / 2 && loaded(&followers[i])) drawShadow(fs, &followers[i]);
+    {
+        const Follower* f = &followers[i];
+        if (!f->grown || !loaded(f)) continue;
+        box.drawn |= 1u << i;
+        if (f->grown > GROWN / 2) drawShadow(fs, f);
+    }
+    if (!box.drawn || !bankOurs || !bankFree()) { box.drawn = 0; return; }
     FlushDrawing();
     for (i = 0; i < FO_SLOTS; i++)
-        if (followers[i].grown && loaded(&followers[i])) drawPicture(&followers[i], i);
+        if (box.drawn & (1u << i)) drawPicture(&followers[i], i);
 }
 VP_CALL(0x021D16A4, 5, 0x02020C08, onDraw);                 // in ov5_021D15F4
 

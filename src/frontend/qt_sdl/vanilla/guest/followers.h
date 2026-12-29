@@ -35,7 +35,8 @@ typedef struct
     // written by the game's half
     FoPlace own;            // what the other players should know
     uint32_t want;          // the Pokemon whose pictures are needed, and
-    uint32_t wantChunk;     // which part of them. Changed last
+    uint32_t wantChunk;     // which part of them. want is 0 while this changes
+    uint32_t drawn;         // bit n: slot n is on screen. Only for tests
 
     // written by the emulator's half
     FoPlace other;          // the other player's Pokemon

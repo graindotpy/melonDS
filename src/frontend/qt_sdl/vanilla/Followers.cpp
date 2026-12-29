@@ -38,7 +38,7 @@ namespace Vanilla
 namespace
 {
 
-static_assert(sizeof(FoPlace) == 12 && sizeof(FoBox) == 2 * 12 + 7 * 4 + FO_CHUNK, "both halves must agree");
+static_assert(sizeof(FoPlace) == 12 && sizeof(FoBox) == 2 * 12 + 8 * 4 + FO_CHUNK, "both halves must agree");
 
 constexpr const char* kFile = "Vanilla.FollowerSprites";
 
@@ -97,7 +97,7 @@ private:
         spritesPath = path;
         gameSize = c.GameSize();
 
-        // The icons of the party screen are for species without a walking picture.
+        // The icons of the party screen are for players without that file.
         // The source is only used inside Frame, and the game is there for as long.
         FollowerArt::Source game;
         game.Size = gameSize;
