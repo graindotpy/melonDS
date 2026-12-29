@@ -582,12 +582,18 @@ void Link::Compare(int role)
     if (!(running || (gameOpen && !active)) || !peer.original || (!active && !peer.features)) return;
     if (peer.build != build)
         text = "The other player has a different melonDS version, so nothing is shared. Use the same one";
-    else for (const auto& f : features)
-        if ((peer.features ^ enabled) & (1u << f->Id()))
+    else
+    {
+        const u32 differ[] = { enabled & ~peer.features, peer.features & ~enabled };
+        const char* heads[] = { "Off for the other player: ", "Only on for the other player: " };
+        for (int i = 0; i < 2; i++)
         {
-            if (!text.empty()) text += ". ";
-            text += std::string(f->Label()) + (On(f->Id()) ? " is off for the other player" : " is only on for the other player");
+            std::string names;
+            for (const auto& f : features)
+                if (differ[i] & (1u << f->Id())) names += (names.empty() ? "" : "; ") + std::string(f->Label());
+            if (!names.empty()) text += (text.empty() ? "" : ". ") + std::string(heads[i]) + names;
         }
+    }
     if (text == told) return;
     told = text;
     if (!text.empty()) host.Show(text);
