@@ -58,6 +58,9 @@ struct Option
     std::string label;
     std::vector<std::string> choices;   // empty for a plain on/off
     int def = 0;
+    // A file the player picks instead: what to show in the file dialog, such as
+    // "DS games (*.nds)". Read with Context::FilePath, and choices and def don't count.
+    std::string file = {};
 };
 
 // A place outside its own block that a feature's emulator half writes to.
@@ -105,6 +108,10 @@ public:
 
     // ---- the rest ----
     int Setting(const std::string& key) const;  // as it was at the last reset
+    std::string FilePath(const std::string& key) const;     // UTF-8. "" if none was picked
+    // The game file, as it is in the emulator's memory
+    u32 GameSize() const;
+    bool ReadGame(u32 offset, void* out, u32 len) const;    // false if that is beyond its end
     u32 NowMs() const;                          // real time, also while paused
     void Show(const std::string& text) const;   // a line on the player's screen
     void Log(const std::string& text) const;

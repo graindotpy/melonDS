@@ -40,6 +40,8 @@ public:
     // On/off is 1 or 0, a choice is its place in the list. They count from the next reset.
     int Setting(const std::string& key);
     void SetSetting(const std::string& key, int value);
+    std::string FilePath(const std::string& key) override;      // for an option that is a file
+    void SetFilePath(const std::string& key, const std::string& path);
 
     // ---- the game ----
     void Opened(melonDS::u8* rom, melonDS::u32 len);
@@ -64,6 +66,7 @@ private:
     EmuInstance& Instance;
     std::mutex Lock;
     std::map<std::string, Known> Settings;
+    std::map<std::string, std::string> Files;
     std::function<void(const melonDS::u8*, melonDS::u32)> SendFunc;
 };
 

@@ -3022,6 +3022,23 @@ void MainWindow::addVanillaMenu(QMenu* menu)
         for (const Vanilla::Option& option : options)
         {
             const std::string name = option.key;
+            if (!option.file.empty())
+            {
+                QAction* opt = submenu->addAction(QString::fromStdString("    " + option.label + "..."));
+                opt->setMenuRole(QAction::NoRole);
+                const QString filter = QString::fromStdString(option.file) + ";;Any file (*.*)";
+                connect(opt, &QAction::triggered, this, [this, name, filter]()
+                {
+                    VanillaHost& host = emuInstance->getVanilla();
+                    const QString file = QFileDialog::getOpenFileName(this, "Pick a file",
+                        QString::fromStdString(host.FilePath(name)), filter);
+                    if (file.isEmpty()) return;
+                    host.SetFilePath(name, file.toStdString());
+                    if (host.link.IsGame()) emuInstance->osdAddMessage(0, "Reset the game to use this change");
+                });
+                follow(opt);
+                continue;
+            }
             if (option.choices.empty())
             {
                 QAction* opt = submenu->addAction(QString::fromStdString("    " + option.label));

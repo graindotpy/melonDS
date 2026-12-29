@@ -28,6 +28,7 @@ namespace Vanilla
 
 // Every feature there is. Each has its own .cpp, and a line in Features.cpp.
 std::unique_ptr<Feature> MakeMultiplayer();
+std::unique_ptr<Feature> MakeFollowers();
 
 }
 
