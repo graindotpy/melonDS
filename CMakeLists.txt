@@ -112,6 +112,11 @@ endif()
 
 add_subdirectory(src)
 
+option(BUILD_VANILLA_TESTS "Build the runner for the tests that play the real game" OFF)
+if (BUILD_VANILLA_TESTS)
+    add_subdirectory(tests/vanilla)
+endif()
+
 if (BUILD_QT_SDL)
     add_subdirectory(src/frontend/qt_sdl)
 endif()
