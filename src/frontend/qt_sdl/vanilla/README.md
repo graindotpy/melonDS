@@ -35,8 +35,8 @@ emulator uses.
    Extra files are named `<name>_something.c`.
 2. `python3 guest/build.py <name>` writes `blobs/<name>.h`. Commit both. It needs
    `gcc-arm-none-eabi`. `--check` tells whether they still match.
-3. `<Name>.cpp` with the `Feature`, a line in `Features.cpp`, and the file in
-   `../CMakeLists.txt`. The switch and options show up in the menu by themselves.
+3. `<Name>.cpp` with the `Feature`, a line each in `Features.h` and `Features.cpp`,
+   and the file in `../CMakeLists.txt`. `Multiplayer.cpp` is an example. The switch and options show up in the menu by themselves.
 
 ## Rules
 

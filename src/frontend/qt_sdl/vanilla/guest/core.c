@@ -91,4 +91,14 @@ static void onSaveObjects(void* fieldSystem, void* man, void* save, int count)
 }
 VP_CALL(0x0203A7BA, VP_STATIC, 0x02061CA8, onSaveObjects);  // in FieldSystem_SaveObjects
 
+// The game asks what stands on a tile to talk to it, push it or water it, and
+// takes the first it finds. Ours are never the answer: they may stand on top of
+// a person, a boulder or a berry patch.
+static int onTileLookup(const uint32_t* obj, uint32_t status)
+{
+    if (obj[2] >= VP_LOCALID_FIRST && obj[2] <= VP_LOCALID_LAST) return 0;
+    return ((int (*)(const void*, uint32_t))VP_FN(0x020628D0))(obj, status);    // MapObject_CheckStatus
+}
+VP_CALL(0x02063288, VP_STATIC, 0x020628D0, onTileLookup);   // in sub_0206326C
+
 VP_FEATURE(VP_ID_CORE, VP_CORE_SHARED, sizeof(VpCoreShared), 0, 0, 0);

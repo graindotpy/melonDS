@@ -16,8 +16,7 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Every feature there is. To add one: a line to include it, and one to list it.
-
+#include "Features.h"
 #include "Link.h"
 
 namespace Vanilla
@@ -26,6 +25,7 @@ namespace Vanilla
 std::vector<std::unique_ptr<Feature>> Link::AllFeatures()
 {
     std::vector<std::unique_ptr<Feature>> list;
+    list.push_back(MakeMultiplayer());
     return list;
 }
 
