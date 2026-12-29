@@ -24,6 +24,7 @@
 // explains how to add one. No Qt, sockets or files in here, so that a test can
 // run the same code without the emulator's window.
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,9 @@ struct Option
     std::string label;
     std::vector<std::string> choices;   // empty for a plain on/off
     int def = 0;
+    // A file the player picks instead: what to show in the file dialog, such as
+    // "DS games (*.nds)". Read with Context::FilePath, and choices and def don't count.
+    std::string file = {};
 };
 
 // A place outside its own block that a feature's emulator half writes to.
@@ -106,6 +110,10 @@ public:
 
     // ---- the rest ----
     int Setting(const std::string& key) const;  // as it was at the last reset
+    std::string FilePath(const std::string& key) const;     // UTF-8. "" if none was picked
+    // The game file, as it is in the emulator's memory
+    u32 GameSize() const;
+    bool ReadGame(u32 offset, void* out, u32 len) const;    // false if that is beyond its end
     u32 NowMs() const;                          // real time, also while paused
     void Show(const std::string& text) const;   // a line on the player's screen
     void Log(const std::string& text) const;
@@ -131,6 +139,10 @@ public:
     virtual const char* Key() const = 0;        // and in melonDS.toml, such as "Vanilla.Multiplayer"
     virtual bool OnByDefault() const { return true; }
     virtual std::vector<Option> Options() const { return {}; }
+    // Which parts of its changes to the game are wanted with these settings: bit n
+    // is VP_PART(n), and changes without a part always come along. 0 if there is
+    // nothing to do at all: then the feature counts as off.
+    virtual u32 Parts(const std::function<int(const std::string& key)>& /*setting*/) const { return ~0u; }
     virtual const u8* Code() const = 0;         // VanillaBlobs::...
     virtual u32 CodeSize() const = 0;
     // Raise it whenever Send's messages change: players with different numbers don't

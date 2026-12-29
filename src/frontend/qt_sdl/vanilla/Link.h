@@ -45,13 +45,15 @@ struct Host
     virtual void Show(const std::string& text) = 0;
     virtual void Log(const std::string& text) = 0;
     virtual std::string SavePath() = 0;
+    virtual std::string FilePath(const std::string& /*key*/) { return {}; }     // of an Option that is a file
 };
 
 // One change to the game's own code or data
 struct Change
 {
     int feature = 0;
-    u32 kind = 0;           // VP_HOOK_...
+    u32 kind = 0;           // VP_HOOK_..., without the part
+    u32 part = 0;           // VP_PART
     u32 address = 0;        // in memory
     u32 overlay = 0;        // or VP_STATIC
     u32 romOffset = 0;      // in the game file, which itself stays as it was
@@ -126,6 +128,7 @@ private:
 
     Feature* Find(int id) const;
     bool AddHooks(int id, const u8* code, u32 len);
+    bool Wanted(const Change& hook) const;
     void Install(melonDS::NDS& nds);
     bool GameLoaded(const melonDS::NDS& nds) const;
     bool CodeInPlace(const melonDS::NDS& nds) const;
@@ -150,6 +153,7 @@ private:
     bool running = false;       // and the game has started them
     bool gameOpen = false;      // it is the game, and an emulator runs it
     u32 build = 0;              // of all our code
+    std::map<int, u32> parts;   // of each feature that is on, bit n is VP_PART(n)
     std::map<std::string, int> settings;
     u8* rom = nullptr;          // the cartridge's, with the changes in it
     u32 romLen = 0;

@@ -67,3 +67,16 @@ wrote into the game.
 five minutes, or one if its classes run side by side. For a long search for leaks:
 
     VANILLA_CHANGES=120 python3 -m unittest test_multiplayer.Leaks.test_many_map_changes
+
+## Does a feature change the rest of the game?
+
+`witness.py` plays the same random input with and without a feature and compares
+what matters after each pass of the game's main loop: both random number
+generators, the save data, the characters on the map and the player's place.
+
+    from witness import compare
+    result = compare(plain_game, game_with_feature, state, seed=1, loops=1000)
+    print(result.difference)            # None, or (loop, what)
+
+`test_followers.py` uses it. To see the walking pictures as well, name a modded
+copy in FOLLOWER_SPRITES; without one it uses the icons of the original game.

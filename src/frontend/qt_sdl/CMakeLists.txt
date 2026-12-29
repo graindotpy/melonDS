@@ -52,6 +52,11 @@ set(SOURCES_QT_SDL
     vanilla/Link.cpp
     vanilla/Features.cpp
     vanilla/Multiplayer.cpp
+    vanilla/Items.cpp
+    vanilla/Hms.cpp
+    vanilla/Followers.cpp
+    vanilla/FollowerArt.cpp
+    vanilla/Menu.cpp
     VanillaHost.cpp
     CameraManager.cpp
     AboutDialog.cpp

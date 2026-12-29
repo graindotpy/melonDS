@@ -27,7 +27,8 @@
 #define VP_ITEMS_BASE       0x023C1000
 #define VP_ITEMS_SIZE       0x4000
 #define VP_FOLLOWERS_BASE   0x023C5000
-#define VP_FOLLOWERS_SIZE   0x18000
+#define VP_FOLLOWERS_SIZE   0x8000
+// 0x023CD000 to 0x023DD000 is spare
 #define VP_HMS_BASE         0x023DD000
 #define VP_HMS_SIZE         0x3000
 #define VP_FREE_START       0x023B1000
@@ -60,6 +61,11 @@ enum
                         // Its first 12 bytes are lost (14 when site isn't a multiple of 4)
 };
 #define VP_STATIC 0xFFFFFFFFu   // `overlay` for code that is always loaded
+// Added to `kind`: the change belongs to part n, 1 to 31, of the feature and is
+// only made if Feature::Parts asks for it. Part 0 always comes with the feature.
+#define VP_PART(n) ((n) << 8)
+#define VP_HOOK_KIND(kind) ((kind) & 0xFFu)
+#define VP_HOOK_PART(kind) (((kind) >> 8) & 31u)
 
 typedef struct
 {
@@ -128,6 +134,8 @@ extern char vp_code_end[], vp_ram_end[], vp_hooks[], vp_hooks_end[];
 // Replace one call. `mine` must take and return what the game's function does,
 // and normally calls it itself: ((void (*)(int))VP_FN(0x02001234))(x);
 #define VP_CALL(site_, overlay_, target_, mine_) VP_HOOK(VP_HOOK_CALL, site_, overlay_, target_, mine_)
+#define VP_CALL_PART(part_, site_, overlay_, target_, mine_) \
+    VP_HOOK(VP_HOOK_CALL | VP_PART(part_), site_, overlay_, target_, mine_)
 
 // A Thumb function of the game, by address
 #define VP_FN(address) ((address) | 1)

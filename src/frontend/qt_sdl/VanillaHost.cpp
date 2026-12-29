@@ -44,7 +44,11 @@ VanillaHost::VanillaHost(EmuInstance& instance) : link(*this), Instance(instance
     for (const auto& f : link.Features())
     {
         add(f->Key(), {}, f->OnByDefault() ? 1 : 0);
-        for (const Vanilla::Option& o : f->Options()) add(o.key, o.choices, o.def);
+        for (const Vanilla::Option& o : f->Options())
+        {
+            if (o.file.empty()) add(o.key, o.choices, o.def);
+            else Files[o.key] = cfg.GetString(o.key);
+        }
     }
 }
 
@@ -68,6 +72,25 @@ void VanillaHost::SetSetting(const std::string& key, int value)
         name = it->second.names[value];
     }
     Instance.getGlobalConfig().SetString(key, name);
+    Config::Save();
+}
+
+std::string VanillaHost::FilePath(const std::string& key)
+{
+    std::lock_guard<std::mutex> lock(Lock);
+    const auto it = Files.find(key);
+    return (it != Files.end()) ? it->second : "";
+}
+
+void VanillaHost::SetFilePath(const std::string& key, const std::string& path)
+{
+    {
+        std::lock_guard<std::mutex> lock(Lock);
+        const auto it = Files.find(key);
+        if (it == Files.end()) return;
+        it->second = path;
+    }
+    Instance.getGlobalConfig().SetString(key, path);
     Config::Save();
 }
 

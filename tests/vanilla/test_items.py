@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Tests for the "items" feature in the real game: Rare Candies that never run
+out, the level cap, evolutions without a trade, and reusable TMs. See README.md.
+
+    cd tests/vanilla && python3 -m unittest -v test_items
+"""
+
+import struct
+import unittest
+
+from linked import LinkedPlatinum, Pair
+from platinum import GUEST, Platinum, enum, ready_to_travel
+
+OFF, GYMS, BOSSES = 0, 1, 2
+MON = 236                       # bytes of a Pokemon in the party
+EXP, LEVEL, PID, SPECIES, ITEM, HP, HP_EV = 8, 161, 0, 5, 6, 163, 13
+MOVE, MOVE_PP, PP_UPS = 54, 58, 62
+RARE_CANDY = enum("items")["ITEM_RARE_CANDY"]
+BLOCK, BLOCK_END = 0x023C1000, 0x023C5000
+
+# The best Pokemon of the next leader by badges, then Cynthia's
+GYM_CAPS = [14, 22, 26, 32, 37, 41, 44, 50, 62]
+GYM_ORDER = [0, 1, 4, 2, 3, 5, 6, 7]
+# What the story sets after each fight, and the cap from then on
+STORY = [("var", 16518, 2, 9), ("var", 16520, 1, 14), ("badge", 0, 1, 17), ("var", 16521, 2, 22), ("badge", 1, 1, 23),
+         ("flag", 129, 1, 26), ("badge", 4, 1, 27), ("var", 16507, 2, 32), ("badge", 2, 1, 36), ("var", 16508, 2, 37),
+         ("badge", 3, 1, 37), ("var", 16500, 1, 38), ("var", 16504, 1, 41), ("badge", 5, 1, 41), ("flag", 318, 1, 41),
+         ("flag", 186, 1, 44), ("badge", 6, 1, 46), ("var", 16598, 1, 46), ("flag", 173, 1, 46), ("var", 16536, 2, 48),
+         ("var", 16469, 10, 50), ("badge", 7, 1, 51), ("var", 16623, 1, 62), ("flag", 176, 1, 62), ("flag", 180, 1, 62),
+         ("flag", 2404, 1, 100)]
+
+PLAIN = {"KADABRA": "ALAKAZAM", "MACHOKE": "MACHAMP", "GRAVELER": "GOLEM", "HAUNTER": "GENGAR"}
+HELD = [("POLIWHIRL", "KINGS_ROCK", "POLITOED"), ("ONIX", "METAL_COAT", "STEELIX"), ("SCYTHER", "METAL_COAT", "SCIZOR"),
+        ("RHYDON", "PROTECTOR", "RHYPERIOR"), ("SEADRA", "DRAGON_SCALE", "KINGDRA"),
+        ("ELECTABUZZ", "ELECTIRIZER", "ELECTIVIRE"), ("MAGMAR", "MAGMARIZER", "MAGMORTAR"),
+        ("PORYGON", "UPGRADE", "PORYGON2"), ("PORYGON2", "DUBIOUS_DISC", "PORYGON_Z"),
+        ("DUSCLOPS", "REAPER_CLOTH", "DUSKNOIR"), ("CLAMPERL", "DEEPSEATOOTH", "HUNTAIL"),
+        ("CLAMPERL", "DEEPSEASCALE", "GOREBYSS")]
+BY_LEVEL, BY_TRADE, BY_ITEM = 0, 1, 3
+
+
+def items(candies=0, cap=OFF, trades=0, tms=0):
+    return {"Vanilla.Items": 1, "Vanilla.InfiniteCandies": candies, "Vanilla.LevelCap": cap,
+            "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms}
+
+
+class Player:
+    """What the tests do in a game, through the game's own functions"""
+
+    def __init__(self, settings, seed=1):
+        self.game = ready_to_travel(seed, LinkedPlatinum(settings))
+        self.save = self.game.call("SaveData_Ptr")
+        self.bag = self.game.call("SaveData_GetBag", self.save)
+        self.trainer = self.game.call("SaveData_GetTrainerInfo", self.save)
+        self.flags = self.game.call("SaveData_GetVarsFlags", self.save)
+        self.party = self.game.call("SaveData_GetParty", self.save)
+
+    def mon(self, slot): return self.game.call("Party_GetPokemonBySlotIndex", self.party, slot)
+    def get(self, mon, what): return self.game.call("Pokemon_GetValue", mon, what, 0)
+
+    def set(self, mon, what, value):
+        self.game.w32(GUEST + 0x800, value)
+        self.game.call("Pokemon_SetValue", mon, what, GUEST + 0x800)
+        if what == EXP:
+            self.game.call("Pokemon_CalcLevelAndStats", mon)
+
+    def base_exp(self, mon, level):
+        return self.game.call("Pokemon_GetSpeciesBaseExpAt", self.get(mon, SPECIES), level)
+
+    def count(self, item): return self.game.call("Bag_GetItemQuantity", self.bag, item, 11)
+    def candies(self): return self.count(RARE_CANDY)
+
+    def reach(self, kind, number, value):
+        if kind == "badge":
+            self.game.call("TrainerInfo_SetBadge", self.trainer, number)
+        elif kind == "flag":
+            self.game.call("VarsFlags_SetFlag", self.flags, number)
+        else:
+            at = self.game.call("VarsFlags_GetVarAddress", self.flags, number)
+            self.game.write(at, struct.pack("<H", value))
+
+    def candy_works(self, mon):
+        return self.game.call("Pokemon_CheckItemEffects", mon, RARE_CANDY, 0, 11) & 0xFF
+
+    def cap(self, mon):
+        """The first level at which a candy has no effect"""
+        low, high = 1, 100
+        while low < high:
+            level = (low + high) // 2
+            self.set(mon, EXP, self.base_exp(mon, level))
+            low, high = (level + 1, high) if self.candy_works(mon) else (low, level)
+        return low
+
+    def open_bag(self, pocket):
+        self.game.write(self.game.u32(self.game.field + 0x98), bytes(20))      # the bag's first pocket and line
+        self.game.write(self.game.field + 0x90, bytes(4))                       # the menu's first line
+        self.game.press("x", 3, 30)
+        self.game.press("a", 3, 110)            # Bag comes first, as this player has no Pokedex yet
+        assert self.game.u32(self.game.u32(self.game.field) + 4), "the bag is open"
+        for _ in range(pocket):
+            self.game.press("right", 3, 50)
+
+    def open_medicine(self): self.open_bag(1)
+
+    def press_a_until(self, done, most=60):
+        for _ in range(most):
+            if done():
+                return
+            self.game.press("a", 3, 27)
+        raise TimeoutError("it didn't happen")
+
+    def teach(self, mon, move):
+        """The first TM in the bag to the first Pokemon, over its first move if it has four"""
+        self.open_bag(3)
+        self.press_a_until(lambda: move in self.moves(mon))
+        self.leave_menus()
+
+    def moves(self, mon): return [self.get(mon, MOVE + n) for n in range(4)]
+    def pp(self, mon): return [self.get(mon, MOVE_PP + n) for n in range(4)]
+
+    def leave_menus(self):
+        for _ in range(60):
+            if self.game.walking():
+                return
+            self.game.press("b", 3, 27)
+        raise TimeoutError("still in a menu")
+
+    def win(self, species=396, level=2):
+        self.game.start_battle(species=species, level=level)
+        self.game.run(120)
+        for _ in range(900):
+            if self.game.walking():
+                return
+            self.game.press("a", 3, 9)
+        raise TimeoutError("the battle didn't end")
+
+
+class Candies(unittest.TestCase):
+    def test_never_runs_out(self):
+        me = Player(items(candies=1))
+        self.assertEqual(me.candies(), 0)
+        me.open_medicine()
+        self.assertEqual(me.candies(), 1, "one is there when the bag opens")
+        me.leave_menus()
+        me.game.call("Bag_TryRemoveItem", me.bag, enum("items")["ITEM_POTION"], 20, 11)     # so that it's on top
+        mon, before = me.mon(0), me.get(me.mon(0), LEVEL)
+        for n in (1, 2):
+            me.open_medicine()
+            me.game.press("a", 3, 40)       # the candy
+            me.game.press("a", 3, 100)      # Use
+            for _ in range(20):             # on the first one, and through the messages
+                if me.get(mon, LEVEL) == before + n:
+                    break
+                me.game.press("a", 3, 27)
+            me.leave_menus()
+            self.assertEqual(me.get(mon, LEVEL), before + n)
+            self.assertEqual(me.candies(), 1)
+
+    def test_off(self):
+        me = Player(items(cap=GYMS, trades=1))
+        me.open_medicine()
+        me.leave_menus()
+        self.assertEqual(me.candies(), 0)
+
+
+class LevelCap(unittest.TestCase):
+    def test_gyms(self):
+        me = Player(items(cap=GYMS))
+        mon = me.mon(0)
+        self.assertEqual(me.cap(mon), GYM_CAPS[0])
+        for badge, cap in zip(GYM_ORDER, GYM_CAPS[1:]):
+            me.reach("badge", badge, 1)
+            self.assertEqual(me.cap(mon), cap)
+        me.reach("flag", 2404, 1)
+        self.assertEqual(me.cap(mon), 100)
+        me.game.run(60)
+        self.assertEqual(me.game.shown()[-1], "No level cap any more")
+
+    def test_bosses(self):
+        me = Player(items(cap=BOSSES))
+        mon, before = me.mon(0), 9
+        self.assertEqual(me.cap(mon), before)
+        for kind, number, value, cap in STORY:
+            if kind == "var":
+                me.reach(kind, number, value - 1)
+                self.assertEqual(me.cap(mon), before, "too early: %s %d" % (kind, number))
+            me.reach(kind, number, value)
+            self.assertEqual(me.cap(mon), cap, "%s %d" % (kind, number))
+            before = cap
+
+    def test_other_features_can_ask_for_it(self):
+        for cap, want in ((OFF, 100), (GYMS, 14), (BOSSES, 9)):
+            me = Player(items(cap=cap, candies=1))
+            self.assertEqual(me.game.call(me.game.u32(BLOCK + 48)), want)      # ITEMS_LEVEL_CAP
+
+    def test_fainted_at_the_cap_stays_so(self):
+        me = Player(items(cap=GYMS))
+        mon = me.mon(1)
+        me.set(mon, EXP, me.base_exp(mon, 14))
+        me.set(mon, HP, 0)
+        self.assertFalse(me.candy_works(mon))
+
+    def battle(self, cap, exp_of):
+        me = Player(items(cap=cap, candies=1))
+        mon = me.mon(0)
+        me.set(mon, EXP, exp_of(me, mon))
+        before = [me.get(mon, what) for what in (EXP, LEVEL)] + [sum(me.get(mon, HP_EV + n) for n in range(6))]
+        most = me.base_exp(mon, 14)
+        me.win()
+        after = [me.get(mon, what) for what in (EXP, LEVEL)] + [sum(me.get(mon, HP_EV + n) for n in range(6))]
+        self.assertEqual(after[2], before[2] + 1, "effort values as always")
+        return before, after, most
+
+    def test_battle_stops_at_the_cap(self):
+        almost = lambda me, mon: me.base_exp(mon, 14) - 1
+        _, after, most = self.battle(GYMS, almost)
+        self.assertEqual(after[:2], [most, 14])
+        _, after, most = self.battle(OFF, almost)
+        self.assertGreater(after[0], most)
+
+    def test_battle_at_or_over_the_cap(self):
+        for level in (14, 20):
+            before, after, _ = self.battle(GYMS, lambda me, mon: me.base_exp(mon, level) + 7)
+            self.assertEqual(after[:2], before[:2])
+
+
+class TradeEvolutions(unittest.TestCase):
+    def check(self, on):
+        me = Player(items(trades=on, candies=1))
+        species, item = enum("species"), enum("items")
+
+        def target(name, level, held, how, param=0):
+            mon = me.game.call("Pokemon_New", 11)
+            me.game.call("Pokemon_InitWith", mon, species["SPECIES_" + name], level, 32, 0, 0, 0, 0)
+            if held:
+                me.set(mon, ITEM, item["ITEM_" + held])
+            got = me.game.call("Pokemon_GetEvolutionTargetSpecies", 0, mon, how, param, 0) & 0xFFFF
+            me.game.call("Heap_Free", mon)
+            return got
+
+        def expect(to, *args):
+            self.assertEqual(target(*args), species["SPECIES_" + to] if to else 0, args)
+
+        stone = item["ITEM_WATER_STONE"]
+        for name, to in PLAIN.items():
+            expect(None, name, 36, None, BY_LEVEL)
+            expect(on and to, name, 37, None, BY_LEVEL)
+            expect(None, name, 60, "EVERSTONE", BY_LEVEL)
+            expect(to, name, 5, None, BY_TRADE)
+        expect("ALAKAZAM", "KADABRA", 20, "EVERSTONE", BY_TRADE)
+        for name, held, to in HELD:
+            expect(on and to, name, 20, held, BY_LEVEL)
+            expect(None, name, 60, None, BY_LEVEL)
+            expect(None, name, 60, "POTION", BY_LEVEL)
+            expect(to, name, 20, held, BY_TRADE)
+            expect(None, name, 20, None, BY_TRADE)
+        expect(on and "SLOWKING", "SLOWPOKE", 20, None, BY_ITEM, stone)
+        expect(None, "SLOWPOKE", 36, "KINGS_ROCK", BY_LEVEL)
+        expect("SLOWBRO", "SLOWPOKE", 37, "KINGS_ROCK", BY_LEVEL)
+        expect("SLOWKING", "SLOWPOKE", 20, "KINGS_ROCK", BY_TRADE)
+        expect("POLIWRATH", "POLIWHIRL", 20, None, BY_ITEM, stone)
+
+    def test_on(self): self.check(1)
+    def test_off(self): self.check(0)
+
+
+class TMs(unittest.TestCase):
+    def play(self, on):
+        """Teaches three moves, and gives the count of TMs and the PP after each"""
+        me = Player(items(tms=on, candies=1))
+        item, move = enum("items"), enum("moves")
+        mon, result = me.mon(0), []         # Turtwig, with three moves at this level
+        self.assertEqual(me.moves(mon)[3], 0)
+        # In an empty place, over a move with little PP left, over one with more than the new one can have
+        for tm, name, left in (("TM21", "FRUSTRATION", 7), ("TM22", "SOLAR_BEAM", 3), ("TM27", "RETURN", 35)):
+            me.game.call("Bag_TryAddItem", me.bag, item["ITEM_" + tm], 1, 11)
+            me.set(mon, MOVE_PP, left)
+            me.set(mon, PP_UPS, 2)
+            before = me.moves(mon)
+            slot = before.index(0) if 0 in before else 0
+            me.teach(mon, move["MOVE_" + name])
+            before[slot] = move["MOVE_" + name]
+            self.assertEqual(me.moves(mon), before)
+            result.append((me.count(item["ITEM_" + tm]), me.pp(mon)[slot], me.get(mon, PP_UPS + slot)))
+            me.game.call("Bag_TryRemoveItem", me.bag, item["ITEM_" + tm], 1, 11)
+        # A move learned by levelling up is as new
+        me.set(mon, MOVE_PP, 3)
+        me.game.call("Bag_TryRemoveItem", me.bag, item["ITEM_POTION"], 20, 11)
+        me.open_medicine()
+        me.press_a_until(lambda: move["MOVE_RAZOR_LEAF"] in me.moves(mon))
+        me.leave_menus()
+        self.assertEqual((me.moves(mon)[0], me.pp(mon)[0]), (move["MOVE_RAZOR_LEAF"], 25))
+        return result
+
+    def test_on(self): self.assertEqual(self.play(1), [(1, 20, 0), (1, 3, 0), (1, 20, 0)])
+    def test_off(self): self.assertEqual(self.play(0), [(0, 20, 0), (0, 10, 0), (0, 20, 0)])
+
+    def test_again_on_another(self):
+        me = Player(items(tms=1))
+        tm, move = enum("items")["ITEM_TM21"], enum("moves")["MOVE_FRUSTRATION"]
+        me.game.call("Bag_TryAddItem", me.bag, tm, 1, 11)
+        me.teach(me.mon(0), move)
+        me.game.call("Party_SwapSlots", me.party, 0, 1)
+        self.assertNotIn(move, me.moves(me.mon(0)))
+        me.teach(me.mon(0), move)
+        self.assertEqual(me.count(tm), 1)
+
+
+class Vanilla(unittest.TestCase):
+    """The rest of the game stays as it is"""
+
+    def test_everything_off(self):
+        game = LinkedPlatinum(items())
+        self.assertFalse(game.active)
+        self.assertEqual(game.changes(), "")
+
+    def test_only_what_is_on(self):
+        lines = {}
+        for name, settings in (("candies", items(candies=1)), ("cap", items(cap=GYMS)), ("trades", items(trades=1)),
+                               ("tms", items(tms=1))):
+            game = LinkedPlatinum(settings)
+            lines[name] = [x for x in game.changes().splitlines() if "feature 3 changes" in x]
+            game.close()
+        self.assertEqual({k: len(v) for k, v in lines.items()}, {"candies": 3, "cap": 6, "trades": 2, "tms": 2})
+
+    def test_savestates_fit_the_same_options(self):
+        choices = [items(1, OFF, 1, 1), items(1, GYMS, 1, 1), items(candies=1), items(tms=1), items()]
+        game = LinkedPlatinum(choices[0])
+        states = []
+        for settings in choices:
+            game.restart(settings=settings)
+            game.run(900)
+            states.append(game.store())
+            game.run(60)
+        for n, settings in enumerate(choices):
+            game.restart(settings=settings)
+            game.run(900)
+            self.assertEqual([game.fits(state) for state in states], [n == k for k in range(len(choices))], settings)
+
+    def test_writes_stay_in_our_block(self):
+        me = Player(items(1, BOSSES, 1, 1))
+        me.game.restart()               # so that the start is recorded as well
+        me.game.record_writes()
+        me.game.run(600)
+        for w in me.game.writes():
+            self.assertTrue(w.name == "" and BLOCK <= w.addr < BLOCK_END, w)
+        self.assertEqual(me.game.refused_writes, 0)
+
+    def test_save_works_in_the_original(self):
+        me = Player(items(1, BOSSES, 1, 1))
+        me.open_medicine()
+        me.leave_menus()
+        me.game.save()
+        want = [(me.get(me.mon(n), PID), me.get(me.mon(n), LEVEL)) for n in range(3)]
+        original = Platinum(me.game.save_chip())
+        original.continue_game()
+        original.install_agent()
+        party = original.call("SaveData_GetParty", original.call("SaveData_Ptr"))
+        mons = [original.call("Party_GetPokemonBySlotIndex", party, n) for n in range(3)]
+        self.assertEqual([(original.call("Pokemon_GetValue", m, PID, 0), original.call("Pokemon_GetValue", m, LEVEL, 0))
+                          for m in mons], want)
+        bag = original.call("SaveData_GetBag", original.call("SaveData_Ptr"))
+        self.assertEqual(original.call("Bag_GetItemQuantity", bag, RARE_CANDY, 11), 1)
+
+
+class TwoPlayers(unittest.TestCase):
+    def test_different_settings_are_said_once(self):
+        a = ready_to_travel(1, LinkedPlatinum(items(1, GYMS, 1)))
+        b = ready_to_travel(2, LinkedPlatinum(items(1, OFF, 1)))
+        pair = Pair(a, b)
+        pair.connect()
+        pair.run(300)
+        pair.disconnect("b")
+        pair.run(30)
+        pair.connect()
+        pair.run(300)
+        self.assertEqual([x for x in pair.shown("a") if "other player" in x],
+                         ["Your level cap is set to Gyms, the other player's to Off"])
+        self.assertEqual([x for x in pair.shown("b") if "other player" in x],
+                         ["Your level cap is set to Off, the other player's to Gyms"])
+
+    def test_same_settings_say_nothing(self):
+        pair = Pair(*(ready_to_travel(n, LinkedPlatinum(items(1, GYMS, 1))) for n in (1, 2)))
+        pair.connect()
+        pair.run(300)
+        self.assertEqual([x for x in pair.shown("a") + pair.shown("b") if "other player" in x], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
