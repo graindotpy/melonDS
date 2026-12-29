@@ -46,6 +46,7 @@ constexpr u32 kLookMs = 500;                // between two looks at the party an
 constexpr u32 kBusyMs = 2000;               // in a battle, a menu, or at the PC
 constexpr u32 kSplitMs = 10000;             // how long a pair is apart before we say so
 constexpr u32 kWaitMs = 10000;              // for the friend's Poke Balls, before we say so
+constexpr u32 kOpenMs = 20000;             // to go on opening an area while the friend is away
 constexpr u32 kReminderMs = 600000;
 constexpr u32 kShowMs = 2400;               // a line on the screen is gone after 2.5 s,
 constexpr u32 kResendMs = 3000;             // if they still don't have what we sent
@@ -62,7 +63,7 @@ bool Has(const u8* bits, int n) { return bits[n >> 3] >> (n & 7) & 1; }
 void Add(u8* bits, int n) { bits[n >> 3] |= (u8)(1 << (n & 7)); }
 
 // What a player tells the other one: this, and then a KeyName for each key they have
-constexpr u32 kMagic = 0x31524C53;          // "SLR1". The number changes with the layout
+constexpr u32 kMagic = 0x32524C53;          // "SLR2". The number changes with the layout
 enum { kArmed = 1, kBound = 2, kBusy = 4, kFree = 8 };    // kFree: bound, but would take a new friend
 struct State
 {
@@ -72,12 +73,13 @@ struct State
     u8 flags, names, unused[2];
     Keys party, box, dead;          // living in the party, living in a box, dead
     u8 used[RULES_BYTES], failed[RULES_BYTES], lost[RULES_BYTES];
-    u8 unused2[2];
+    u8 open[RULES_BYTES];           // areas that are being opened again
 
     bool Lives(int key) const { return Has(party.data(), key) || Has(box.data(), key); }
     bool Failed(int key) const { return key < kKeyAreas && Has(failed, key); }
     // Whatever is linked with this one dies
     bool Gone(int key) const { return Has(dead.data(), key) || Failed(key); }
+    bool IsOpen(int area) const { return !Gone(area) && !Has(lost, area); }
 };
 struct KeyName { u8 key; char name[10]; };
 
@@ -130,6 +132,7 @@ public:
         box = c.Mailbox();
         seq = c.Read32(At(offsetof(RulesBox, orders)));
         events = c.Read32(At(offsetof(RulesBox, events)));
+        asked = c.Read32(At(offsetof(RulesBox, asked)));
     }
     void PeerJoined(Context&, int role) override { others.erase(role); resend = true; compared = false; }
     void PeerLeft(Context&, int role) override { others.erase(role); compared = false; }
@@ -169,6 +172,7 @@ private:
     u32 At(u32 offset) const { return box + offset; }
     std::string NameOf(u32 pid, u32 species) const;
     bool PartnerDied(const SavedPokemon& p) const;
+    void Reopen(Context& c, const State* theirs, Relation relation);
 
     u32 box = 0;                // RulesBox
     u32 save = RULES_SAVE_UNKNOWN;
@@ -203,6 +207,13 @@ private:
     std::map<int, u32> splitTold;
 
     u32 events = 0;
+    // Areas that are being opened again, on both sides. One is through when
+    // neither save has anything against it any more
+    std::array<u8, RULES_BYTES> opening = {};
+    u32 openingWith = 0;        // the friend's trainer ID
+    u32 linkedAt = 0;
+    u32 asked = 0;
+
     std::vector<u32> toldArea;      // areas whose encounter we have said is over
     Keys toldLinked = {}, toldGone = {};
     std::deque<Line> lines;
@@ -314,6 +325,7 @@ void Rules::SendState(Context& c)
     State s = own;
     s.heard = to ? to->hash : 0;
     s.names = (u8)names.size();
+    memcpy(s.open, opening.data(), RULES_BYTES);
     std::vector<u8> out(sizeof(s) + names.size() * sizeof(KeyName));
     memcpy(out.data(), &s, sizeof(s));
     u8* p = out.data() + sizeof(s);
@@ -410,6 +422,7 @@ void Rules::Compare(Context& c, bool looked)
     else if ((int)(c.NowMs() - waitingSince) >= (int)kWaitMs)
         SayOnce(c, "Soul link: the rules start when you and your friend both have Poke Balls.");
 
+    Reopen(c, it != others.end() ? &it->second.state : nullptr, relation);
     if (looked) GiveOrders(c, it != others.end() ? &it->second.state : nullptr, relation);
     if (relation != Relation::Linked)
     {
@@ -419,6 +432,54 @@ void Rules::Compare(Context& c, bool looked)
     }
     Tell(c, it->second);
     if (c.Setting(kWarnSplit)) WarnSplit(c, it->second);
+}
+
+// For an area that was lost by mistake, such as by a Pokemon that the player had
+// already. Both do the same: whoever is asked by their player tells the other one.
+void Rules::Reopen(Context& c, const State* theirs, Relation relation)
+{
+    const bool linked = relation == Relation::Linked;
+    const auto canOpen = [&](int area) -> u32
+    {
+        if (area < 1 || area >= RULES_AREAS || Has(several.data(), area)) return RULES_REOPEN_NOTHING;
+        if (!linked) return own.IsOpen(area) ? RULES_REOPEN_NOTHING : RULES_REOPEN_APART;
+        const State& f = *theirs;
+        // Dead, and not because the other one caught nothing
+        if ((Has(own.dead.data(), area) && !f.Failed(area)) || (Has(f.dead.data(), area) && !own.Failed(area)))
+            return RULES_REOPEN_DIED;
+        return own.Failed(area) || f.Failed(area) ? RULES_REOPEN_YES : RULES_REOPEN_NOTHING;
+    };
+
+    // By then something new may have happened there, and that has to count
+    if (linked ? openingWith != theirs->trainer : c.NowMs() - linkedAt >= kOpenMs) opening = {};
+    if (linked)
+    {
+        openingWith = theirs->trainer;
+        linkedAt = c.NowMs();
+    }
+    const u32 count = c.Read32(At(offsetof(RulesBox, asked)));
+    if (count != asked)
+    {
+        asked = count;
+        const int area = (int)c.Read32(At(offsetof(RulesBox, askedArea)));
+        if (canOpen(area) == RULES_REOPEN_YES) Add(opening.data(), area);
+    }
+    const u32 can = canOpen((int)c.Read32(At(offsetof(RulesBox, area))));
+    if (c.Read32(At(offsetof(RulesBox, reopen))) != can) c.Write32(At(offsetof(RulesBox, reopen)), can);
+
+    if (!linked) return;
+    for (int area = 1; area < RULES_AREAS; area++)
+    {
+        const bool through = own.IsOpen(area) && theirs->IsOpen(area);
+        if (Has(theirs->open, area) && !through) Add(opening.data(), area);
+        if (!Has(opening.data(), area) || !through) continue;
+        opening[area >> 3] &= ~(1 << (area & 7));
+        // Whatever happens there now is news again
+        toldLinked[area >> 3] &= ~(1 << (area & 7));
+        toldGone[area >> 3] &= ~(1 << (area & 7));
+        toldArea.erase(std::remove(toldArea.begin(), toldArea.end(), (u32)area), toldArea.end());
+        Say(c, "Soul link: {area} is open again for you and your friend. Save the game now, both of you.", area);
+    }
 }
 
 // Both of a pair can be in the same save, after a trade
@@ -438,7 +499,8 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
     for (const SavedPokemon& p : mons)
     {
         if (!p.key) continue;
-        if (p.dead && !Has(died.data(), p.key) && !Has(several.data(), p.key))
+        const bool opens = p.key < kKeyAreas && Has(opening.data(), p.key);
+        if (p.dead && !opens && !Has(died.data(), p.key) && !Has(several.data(), p.key))
         {
             Add(o.died, p.key);
             any = true;
@@ -465,9 +527,20 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
     if (relation == Relation::Linked)
     {
         const State& f = *theirs;
+        int revives = 0;
         o.setLost = 1;
         for (int area = 1; area < RULES_AREAS; area++)
         {
+            if (Has(opening.data(), area))
+            {
+                // Both at the same time, or one could lose something there again
+                // while the other one is still in a battle
+                if (own.IsOpen(area) || !Has(f.open, area) || (f.flags & kBusy)) continue;
+                Add(o.open, area);
+                Add(o.unuse, area);         // unless we still have the one from there, see below
+                any = true;
+                continue;
+            }
             // Lost for them. It stays so if they went back to an older save,
             // unless the one they had from there is alive again
             const bool lost = f.Gone(area) || (Has(own.lost, area) && !f.Lives(area));
@@ -482,6 +555,12 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
         }
         for (const SavedPokemon& p : mons)
         {
+            if (p.key && p.key < kKeyAreas && Has(o.open, p.key))
+            {
+                if (p.otid == own.trainer) o.unuse[p.key >> 3] &= ~(1 << (p.key & 7));
+                if (p.dead && revives < RULES_REVIVES) o.revive[revives++] = {p.pid, p.otid};
+            }
+            if (p.key && p.key < kKeyAreas && Has(opening.data(), p.key)) continue;
             if (!p.key || p.dead || p.egg || Has(several.data(), p.key) || o.kills == RULES_KILLS) continue;
             if (!f.Gone(p.key) && !PartnerDied(p)) continue;
             o.kill[o.kills++] = {p.pid, p.otid};
@@ -656,6 +735,10 @@ void Rules::Event(Context& c, const RulesEvent& e)
         break;
     case RULES_EV_BURIED:
         Say(c, "Soul link: " + NameOf(e.pid, e.area) + " is in PC box " + std::to_string(e.value + 1) + " now.");
+        break;
+    case RULES_EV_REVIVED:
+        Say(c, "Soul link: your " + NameOf(e.pid, e.area) + " is alive again, in "
+            + (e.value == 0xFFFFFFFF ? std::string("your party") : "PC box " + std::to_string(e.value + 1)) + ".");
         break;
     case RULES_EV_REFUSED:
         Say(c, "Soul link: no catching in {area} any more.", e.area);

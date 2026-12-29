@@ -61,6 +61,8 @@ player should know:
 - **Relearn a move** has every move the Pokemon could have learned by levelling up
   so far, also as its earlier evolutions. The game doesn't keep a record of moves
   from TMs or as an Egg, so those aren't in it.
+- **Reopen this route** is there once the soul link rules have started in the save, see
+  [RULES.md](RULES.md). The menu only passes the wish on: `rules` does the work.
 - Eggs, and Pokemon that are dead by the soul link rules, are never healed, given a
   status, raised or evolved.
 - It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also

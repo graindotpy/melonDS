@@ -30,6 +30,12 @@ and the boxes.
 - A Shedinja isn't linked. The Ninjask that it came along with is.
 - A player who has two or more from one area, from before the rules started, is told
   so. None of those is linked, until there's only one.
+- A lost area can be opened again, such as one that was used up by a dupe before there
+  was a clause for that: "Reopen this route" in the quick menu, in that area and while
+  both are connected. It works for both players, whoever asks, and waits until neither
+  is in a battle or a menu. A Pokemon that was dead only because the friend caught
+  nothing there lives again, and stays in the box it is in. If one from there has died
+  on its own, the area stays closed.
 - A Pokemon that faints in a battle is dead, also if it's revived in there. So is
   the one linked with it, wherever that is.
 - The dead go to boxes 15 to 18, or to a lower one if those are full. One stays in
@@ -46,6 +52,10 @@ when a connection drops or a console is switched off: it's put right the next ti
 they meet. If one goes back to an older save, their failed areas come back from the
 other's record, and a Pokemon that is dead for the other dies again. One that lives
 in that save isn't hurt.
+
+Opening an area again works the same way: both keep at it until neither save has
+anything against that area. The two have to save the game after that. If one goes back
+to a save from before, the area is lost for both again.
 
 A save is linked with one other save, by trainer ID. With any other one, a copy of
 itself or a third player the rules wait, and say so. The menu has a setting that
@@ -68,7 +78,7 @@ The emulator's half writes only into our own block.
 | What | Where |
 |---|---|
 | `RulesSave`, 88 bytes | SaveData + 0x4428, the unused end of the Underground's part |
-| The mark of the dead, 0xD1ED | on the Pokemon, in the unused field `MON_DATA_UNUSED_114` |
+| The mark of the dead, 0xD1ED | on the Pokemon, in the unused field `MON_DATA_UNUSED_114`. Back to 0 if its area is opened again |
 | HP 0 | a dead one that can't leave the party |
 | The party and the boxes | moving a dead one, with the game's own functions |
 | The mailbox | its mail, like the PC does it |

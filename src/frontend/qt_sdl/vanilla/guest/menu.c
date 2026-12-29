@@ -8,6 +8,7 @@
 #include "vp.h"
 #include "menu.h"
 #include "items.h"
+#include "rules.h"
 
 static MenuBox box VP_SECTION(".vpshared");
 
@@ -63,8 +64,6 @@ enum
 
     MAP_AMITY_SQUARE = 253
 };
-// The soul link rules put this on a Pokemon that is dead for them (guest/rules.h)
-#define RULES_DEAD 0xD1EDu
 
 #define pressedKeys (*(volatile uint32_t*)(0x021BF67C + 0x48))
 #define heldKeys    (*(volatile uint32_t*)(0x021BF67C + 0x44))
@@ -819,8 +818,42 @@ static int relearnMove(void)
     END_STEPS;
 }
 
+// ---- a route that the soul link rules closed ------------------------------------
+// Their struct, or 0 if they're off or haven't started in this save
+static RulesBox* rules(void)
+{
+    const VpHeader* header = (const VpHeader*)VP_RULES_BASE;
+    RulesBox* rules;
+    if (!(((const VpCoreShared*)VP_CORE_SHARED)->enabled & (1u << VP_ID_RULES))
+        || header->magic != VP_MAGIC || header->id != VP_ID_RULES) return 0;
+    rules = (RulesBox*)header->mailbox;
+    return (rules->ready == RULES_READY && rules->save == RULES_SAVE_ARMED) ? rules : 0;
+}
+
+static int reopenRoute(void)
+{
+    STEPS;
+    if (rules()->reopen != RULES_REOPEN_YES)
+    {
+        if (rules()->reopen == RULES_REOPEN_APART) begin("You have to be connected with your\nfriend to open this route again.");
+        else if (rules()->reopen == RULES_REOPEN_DIED) begin("A Pok#mon caught here has died, so\nthe route stays closed.");
+        else begin("Nobody has lost this route, so there\nis nothing to open again.");
+        WAIT(say());
+        goto done;
+    }
+    begin("Open this route again for you and\nyour friend?");
+    WAIT(ask());
+    if (!yes) goto done;
+    rules()->askedArea = rules()->area;
+    rules()->asked++;
+    begin("It opens once you have both closed\nyour menus.|Then save the game, both of you, or\nit may close again.");
+    WAIT(say());
+done:
+    END_STEPS;
+}
+
 // ---- the menu itself -------------------------------------------------------------
-enum { REPEL, HEAL, PC, STATUS, LEVEL, RELEARN, EVOLVE };
+enum { REPEL, HEAL, PC, STATUS, LEVEL, RELEARN, EVOLVE, REOPEN };
 
 // Places with a party of their own, or where the game notes which of the party does what
 static int isBlockedHere(void)
@@ -845,7 +878,7 @@ static int runMenu(void)
     }
     for (;;)
     {
-        beginList(8);
+        beginList(9);
         add(box.repel ? "Infinite Repel: on" : "Infinite Repel: off", REPEL);
         add("Heal the party", HEAL);
         add("PC", PC);
@@ -857,6 +890,7 @@ static int runMenu(void)
         addEntry(LEVEL);
         add("Relearn a move", RELEARN);
         add("Evolve", EVOLVE);
+        if (rules()) add("Reopen this route", REOPEN);
         add("Close", CANCEL);
         WAIT(chooseFrom(16, &cursor));
         if (list.chosen == CANCEL) break;
@@ -871,6 +905,7 @@ static int runMenu(void)
         else if (list.chosen == LEVEL) WAIT(levelAll());
         else if (list.chosen == RELEARN) WAIT(relearnMove());
         else if (list.chosen == EVOLVE) WAIT(pickAndEvolve());
+        else if (list.chosen == REOPEN) WAIT(reopenRoute());
     }
 done:
     MapObjectMan_UnpauseAllMovement(field->mapObjects);
