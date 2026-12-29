@@ -16,8 +16,8 @@
     with melonDS. If not, see http://www.gnu.org/licenses/.
 */
 
-// Rare Candies that never run out, the level cap, evolutions without a trade and
-// reusable TMs. The game's half does all of it, see guest/items.c. This one passes
+// Rare Candies that never run out, the level cap, evolutions without a trade,
+// reusable TMs and honey trees without the wait. The game's half does all of it, see guest/items.c. This one passes
 // on the settings, says what the cap is, and compares them with the other players'.
 
 #include "Features.h"
@@ -36,12 +36,13 @@ const char* const kCandies = "Vanilla.InfiniteCandies";
 const char* const kLevelCap = "Vanilla.LevelCap";
 const char* const kTrades = "Vanilla.TradeEvolutions";
 const char* const kTMs = "Vanilla.ReusableTMs";
+const char* const kHoney = "Vanilla.InstantHoneyTrees";
 
 class Items : public Feature
 {
 public:
     int Id() const override { return VP_ID_ITEMS; }
-    const char* Label() const override { return "Candies, level cap, evolutions, TMs"; }
+    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees"; }
     const char* Key() const override { return "Vanilla.Items"; }
     const u8* Code() const override { return VanillaBlobs::items; }
     u32 CodeSize() const override { return sizeof(VanillaBlobs::items); }
@@ -53,6 +54,7 @@ public:
             { kLevelCap, "Level cap", { "Off", "Gyms", "Bosses" }, ITEMS_CAP_OFF },
             { kTrades, "Trade evolutions without trading", {}, 1 },
             { kTMs, "Reusable TMs", {}, 1 },
+            { kHoney, "Honey trees without the wait", {}, 1 },
         };
     }
 
@@ -61,21 +63,29 @@ public:
         return (setting(kCandies) ? 1u << ITEMS_PART_CANDY : 0)
             | (CapMode(setting(kLevelCap)) ? 1u << ITEMS_PART_CAP : 0)
             | (setting(kTrades) ? 1u << ITEMS_PART_TRADE : 0)
-            | (setting(kTMs) ? 1u << ITEMS_PART_TM : 0);
+            | (setting(kTMs) ? 1u << ITEMS_PART_TM : 0)
+            | (setting(kHoney) ? 1u << ITEMS_PART_HONEY : 0);
     }
+
+    u32 MessageVersion() const override { return 2; }
 
     void Reset(Context& c) override
     {
         ItemsBox box = {};
         box.capMode = CapMode(c.Setting(kLevelCap));
         c.WriteMailbox(box);
-        shownCap = 0;
+        shownCap = honeyWasted = 0;
     }
 
     void Frame(Context& c) override
     {
+        const ItemsBox box = c.ReadMailbox<ItemsBox>();
+        // The game itself doesn't tell. Without the wait it would look like a fault.
+        if (box.honeyWasted != honeyWasted) c.Show("The honey didn't attract any Pokemon this time");
+        honeyWasted = box.honeyWasted;
+
         if (!CapMode(c.Setting(kLevelCap))) return;
-        const u32 cap = c.ReadMailbox<ItemsBox>().cap;
+        const u32 cap = box.cap;
         if (!cap || cap == shownCap) return;
         shownCap = cap;
         // The game restarts after the Hall of Fame, so this outlives a reset. On
@@ -89,14 +99,14 @@ public:
     // own badges. But a difference is most likely a mistake, so say it.
     void PeerJoined(Context& c, int) override
     {
-        const u8 mine[4] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
-            (u8)c.Setting(kTMs) };
+        const u8 mine[5] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
+            (u8)c.Setting(kTMs), (u8)c.Setting(kHoney) };
         c.Send(mine, sizeof(mine));
     }
 
     void Receive(Context& c, int role, const u8* data, u32 len) override
     {
-        if (len < 4) return;
+        if (len < 5) return;
         std::string text;
         auto add = [&](const std::string& s) { text += (text.empty() ? "" : ". ") + s; };
         auto onOff = [&](const char* name, bool mine, bool theirs)
@@ -112,6 +122,7 @@ public:
         }
         onOff("Trade evolutions without trading are", c.Setting(kTrades) != 0, data[2] != 0);
         onOff("Reusable TMs are", c.Setting(kTMs) != 0, data[3] != 0);
+        onOff("Honey trees without the wait are", c.Setting(kHoney) != 0, data[4] != 0);
 
         // It comes again after every reset or lost message: say it once
         std::string& told = toldAbout[role];
@@ -123,7 +134,7 @@ public:
 private:
     static int CapMode(int setting) { return (setting > 0 && setting < ITEMS_CAP_CHOICES) ? setting : ITEMS_CAP_OFF; }
 
-    u32 shownCap = 0;
+    u32 shownCap = 0, honeyWasted = 0;
     bool hadCap = false;
     std::map<int, std::string> toldAbout;
 };

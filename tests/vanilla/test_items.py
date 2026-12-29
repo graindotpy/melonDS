@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the "items" feature in the real game: Rare Candies that never run
-out, the level cap, evolutions without a trade, and reusable TMs. See README.md.
+out, the level cap, evolutions without a trade, reusable TMs, and honey trees
+without the wait. See README.md.
 
     cd tests/vanilla && python3 -m unittest -v test_items
 """
@@ -39,9 +40,9 @@ HELD = [("POLIWHIRL", "KINGS_ROCK", "POLITOED"), ("ONIX", "METAL_COAT", "STEELIX
 BY_LEVEL, BY_TRADE, BY_ITEM = 0, 1, 3
 
 
-def items(candies=0, cap=OFF, trades=0, tms=0):
+def items(candies=0, cap=OFF, trades=0, tms=0, honey=0):
     return {"Vanilla.Items": 1, "Vanilla.InfiniteCandies": candies, "Vanilla.LevelCap": cap,
-            "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms}
+            "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms, "Vanilla.InstantHoneyTrees": honey}
 
 
 class Player:
@@ -306,6 +307,132 @@ class TMs(unittest.TestCase):
         self.assertEqual(me.count(tm), 1)
 
 
+class HoneyTrees(unittest.TestCase):
+    HONEY = enum("items")["ITEM_HONEY"]
+
+    def at_the_tree(self, on, honey=1, minutes=0, roll=None):
+        """On Route 207. minutes: what is left of an earlier honey, and roll: the
+        random number out of 100 that decides which Pokemon can come"""
+        self.me = me = Player(items(candies=1, honey=on))
+        self.game = game = me.game
+        game.quiet()                    # with a Pokemon that beats anything
+        if honey:
+            game.give_item("ITEM_HONEY", honey)
+        game.warp("MAP_HEADER_ROUTE_207", 310, 710, 0)
+        game.run(60)
+        self.tree = game.call("SpecialEncounter_GetHoneyTree", 3, game.call("SpecialEncounter_GetPlayerHoneyTreeStates",
+                              game.call("SaveData_GetSpecialEncounters", me.save)))
+        if minutes:
+            game.write(self.tree, struct.pack("<i4B", minutes, 1, 0, 1, 1))
+        if roll is not None:
+            self.roll(roll)
+
+    def roll(self, value):
+        seed = next(n for n in range(1 << 32) if ((n * 0x41C64E6D + 0x6073 & 0xFFFFFFFF) >> 16) // 656 == value)
+        self.game.w32(self.game.sym("sLCRNGState"), seed)
+
+    def minutes(self): return self.game.u32(self.tree)
+    def in_battle(self): return self.game.u32(self.game.u32(self.game.field) + 4) != 0
+
+    def press_on(self, presses=20):
+        """Talks to the tree, says yes, and tells whether that ends in a battle"""
+        for _ in range(presses):
+            self.game.press("a", 3, 27)
+            if self.in_battle():
+                return True
+            if self.game.walking():
+                return False
+        raise TimeoutError("still talking")
+
+    def end_battle(self):
+        """Wins it, up to the overworld or the tree's next question"""
+        for _ in range(900):
+            if not self.in_battle() and self.game.u32(self.game.u32(self.game.field)):
+                return
+            self.game.press("a", 3, 9)
+        raise TimeoutError("the battle didn't end")
+
+    def test_straight_away(self):
+        self.at_the_tree(1)
+        self.assertTrue(self.press_on())
+        self.assertEqual(self.minutes(), 0)
+        self.end_battle()
+        self.game.run(200)
+        self.assertTrue(self.game.walking(), "no honey left, so it asks for no more")
+        self.assertEqual(self.me.count(self.HONEY), 0)
+        self.assertFalse(self.press_on(), "the tree is bare again")
+
+    def test_off(self):
+        self.at_the_tree(0)
+        self.assertFalse(self.press_on())
+        self.assertGreater(self.minutes(), 1430)
+        self.assertEqual(self.me.count(self.HONEY), 0)
+        self.assertFalse(self.press_on(), "it takes its time")
+
+    def test_the_same_pokemon_as_without(self):
+        found = []
+        for on in (1, 0):
+            self.at_the_tree(on, roll=50)
+            for frame in range(600):
+                if self.minutes():
+                    break
+                self.game.frame("a" if frame % 30 < 3 else 0)
+            found.append((self.game.read(self.tree, 8), self.game.rng(), frame))
+        self.assertEqual(self.minutes(), 1440)
+        self.assertEqual(*found)
+
+    def test_trees_from_before(self):
+        for minutes, honey, on, battle in ((1400, 0, 1, True), (1400, 1, 1, True), (1400, 0, 0, False),
+                                           (1000, 0, 1, True), (1000, 0, 0, True)):
+            with self.subTest(minutes=minutes, honey=honey, on=on):
+                self.at_the_tree(on, honey, minutes)
+                self.assertEqual(self.press_on(), battle)
+                self.assertEqual(self.minutes() == 0, battle)
+
+    def test_nothing_comes(self):
+        """One time in ten, as always. Also when it's the second honey in a row"""
+        self.at_the_tree(1, honey=3, roll=5)
+        self.assertFalse(self.press_on())
+        self.assertEqual((self.minutes(), self.me.count(self.HONEY)), (0, 2))
+        said = "The honey didn't attract any Pokemon this time"
+        self.assertEqual(self.game.shown().count(said), 1)
+        self.roll(50)
+        self.assertTrue(self.press_on())
+        self.end_battle()
+        self.game.run(300)
+        # The tree asks for more. The same tree gives the same kind again nine times
+        # in ten, so make the first number 95 and the second 5
+        seed = next(n for n in range(1 << 32) if self.numbers(n) == [95, 5])
+        self.game.w32(self.game.sym("sLCRNGState"), seed)
+        self.assertFalse(self.press_on())
+        self.assertEqual((self.minutes(), self.me.count(self.HONEY)), (0, 0))
+        self.assertEqual(self.game.shown().count(said), 2)
+
+    def test_losing(self):
+        self.at_the_tree(1, honey=2)
+        me, game = self.me, self.game
+        for slot in (2, 1):
+            game.call("Party_RemovePokemonBySlotIndex", me.party, slot)
+        game.call("Pokemon_InitWith", me.mon(0), 129, 2, 32, 0, 0, 0, 0)    # a Magikarp that only splashes
+        me.set(me.mon(0), HP, 1)
+        game.call("FieldOverworldState_SetBlackOutWarpId", game.call("SaveData_GetFieldOverworldState", me.save), 1)
+        self.assertTrue(self.press_on())
+        for _ in range(900):
+            if game.walking():
+                break
+            game.press("a", 3, 9)
+        self.assertNotEqual(game.location()[0], enum("map_headers")["MAP_HEADER_ROUTE_207"])
+        self.assertEqual((me.count(self.HONEY), self.minutes()), (1, 0))
+
+    @staticmethod
+    def numbers(seed):
+        out = []
+        for _ in range(2):
+            seed = seed * 0x41C64E6D + 0x6073 & 0xFFFFFFFF
+            out.append((seed >> 16) // 656)
+        return out
+
+
 class Vanilla(unittest.TestCase):
     """The rest of the game stays as it is"""
 
@@ -317,14 +444,14 @@ class Vanilla(unittest.TestCase):
     def test_only_what_is_on(self):
         lines = {}
         for name, settings in (("candies", items(candies=1)), ("cap", items(cap=GYMS)), ("trades", items(trades=1)),
-                               ("tms", items(tms=1))):
+                               ("tms", items(tms=1)), ("honey", items(honey=1))):
             game = LinkedPlatinum(settings)
             lines[name] = [x for x in game.changes().splitlines() if "feature 3 changes" in x]
             game.close()
-        self.assertEqual({k: len(v) for k, v in lines.items()}, {"candies": 3, "cap": 6, "trades": 2, "tms": 2})
+        self.assertEqual({k: len(v) for k, v in lines.items()}, {"candies": 3, "cap": 6, "trades": 2, "tms": 2, "honey": 2})
 
     def test_savestates_fit_the_same_options(self):
-        choices = [items(1, OFF, 1, 1), items(1, GYMS, 1, 1), items(candies=1), items(tms=1), items()]
+        choices = [items(1, OFF, 1, 1), items(1, GYMS, 1, 1), items(candies=1), items(tms=1), items(honey=1), items()]
         game = LinkedPlatinum(choices[0])
         states = []
         for settings in choices:
