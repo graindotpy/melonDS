@@ -73,8 +73,8 @@ class TwoPlayers(unittest.TestCase):
         a, b = self.start(spot, spot, {})
         self.pair.connect()
         self.pair.run(300)
-        self.assertEqual(a.shown(), ["See each other is off for the other player"])
-        self.assertEqual(b.shown(), ["See each other is only on for the other player"])
+        self.assertEqual(a.shown(), ["Off for the other player: See each other"])
+        self.assertEqual(b.shown(), ["Only on for the other player: See each other"])
         # also when the game is opened later than the other one's
         self.pair.restart("b")
         self.pair.run(600)
