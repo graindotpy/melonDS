@@ -44,6 +44,9 @@ set(SOURCES_QT_SDL
     Platform_AAC.cpp
     QPathInput.h
     SaveManager.cpp
+    SoulLinkPC.cpp
+    SoulLinkPCGame.cpp
+    SoulLinkPCHost.cpp
     CameraManager.cpp
     AboutDialog.cpp
     AboutDialog.h

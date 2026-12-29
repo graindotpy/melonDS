@@ -33,6 +33,7 @@
 #include <thread>
 #include <chrono>
 #include <mutex>
+#include <map>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -1105,6 +1106,8 @@ struct Net
 Net gNet;
 }
 
+constexpr melonDS::u8 kSoulLinkPCTag = 0x10;    // frame tag, not one of Project PM's
+
 struct BridgeSt
 {
     melonDS::u32 frame = 0;
@@ -1119,6 +1122,7 @@ struct BridgeSt
     melonDS::u32 dbgTx = 0, dbgRx = 0, dbgPktTx = 0, dbgPktRx = 0;
     bool battleShared = false;  // latched for the rest of a battle once it proves shared
     bool blockSpeed = false;    // fast-forward and speed-up are off while this is set
+    std::map<int, std::vector<melonDS::u8>> soulLinkPC;     // the newest from each role, for SoulLinkPCPump
 
     melonDS::u8 FreshPeerMask(int myRole) const
     {
@@ -1334,6 +1338,8 @@ void BridgePump(melonDS::NDS* nds)
                 memcpy(apPtr(nds, gBr.pktImp + (r-1)*sz), rx + 4, sz);
                 gBr.dbgPktRx++;
             }
+            else if (tag == kSoulLinkPCTag)
+                gBr.soulLinkPC[r].assign(rx + 4, rx + 4 + sz);
         }
     }
 
@@ -1435,6 +1441,26 @@ void BridgePump(melonDS::NDS* nds)
         gBr.blockSpeed = mask && inBattle && (waiting || gBr.battleShared);
     }
     else gBr.battleShared = false;
+}
+
+// Soul link: keeps linked Pokemon together in the PC. Call after BridgePump.
+void SoulLinkPCPump(SoulLinkPCHost& pc, EmuInstance& instance)
+{
+    using namespace melonDS;
+    if (instance.getInstanceID() != 0) return;      // there is only one link
+    for (const auto& [role, data] : gBr.soulLinkPC)
+        pc.Receive(role, data.data(), (u32)data.size());
+    gBr.soulLinkPC.clear();
+
+    int myRole = mpnet::gNet.myRole();
+    bool linked = mpnet::gNet.mode != 0 && mpnet::gNet.anyUp() && gBr.FreshPeerMask(myRole) != 0;
+    pc.Frame(instance, linked, [&](const u8* data, u32 len)
+    {
+        if (!linked) return;
+        std::vector<u8> buf = { kSoulLinkPCTag, (u8)myRole, (u8)(len & 0xFF), (u8)(len >> 8) };
+        buf.insert(buf.end(), data, data + len);
+        mpnet::gNet.sendAll(buf.data(), (u32)buf.size());
+    });
 }
 
 }
@@ -1679,6 +1705,7 @@ void EmuThread::run()
 
             // process input and hotkeys
             BridgePump(emuInstance->nds);
+            SoulLinkPCPump(soulLinkPC, *emuInstance);
 
             u32 keyMask = emuInstance->inputMask;
 
