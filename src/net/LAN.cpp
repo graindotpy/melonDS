@@ -91,6 +91,8 @@ LAN::LAN() noexcept : Inited(false)
     memset(RemotePeers, 0, sizeof(RemotePeers));
     memset(Players, 0, sizeof(Players));
     memset(ConnectingSince, 0, sizeof(ConnectingSince));
+    memset(&MyPlayer, 0, sizeof(MyPlayer));
+    HostAddress = 0;
     NumPlayers = 0;
     MaxPlayers = 0;
 

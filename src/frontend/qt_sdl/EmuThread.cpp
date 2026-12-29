@@ -28,6 +28,7 @@
 #include <time.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 
 #include <atomic>
 #include <optional>
@@ -166,15 +167,31 @@ const melonDS::u32 RELAY_RETRY_MS = 6000;    // protocol floor is 5 s
 const melonDS::u32 RELAY_HS_MS = 20000;      // no reply to a hello: redial
 const melonDS::u32 RELAY_MAXLINE = 200;
 
+// Link timing is in real time, not emulated frames: fast forward and pauses change how long a frame takes.
+const melonDS::u32 LAN_RETRY_MS = 2000;
+const melonDS::u32 PEER_SILENT_MS = 3000;    // a returning player may take over a link this quiet
+const melonDS::u32 PEER_DEAD_MS = 15000;     // drop it: live links carry a name or ping twice a second
+
+melonDS::u32 nowMs() { return std::max<melonDS::u32>(SDL_GetTicks(), 1); }   // 0 means "never"
+
+// How long ago t was. Times are often taken in the middle of a tick, so t can be a little after now.
+melonDS::u32 msSince(melonDS::u32 now, melonDS::u32 t)
+{
+    melonDS::s32 d = (melonDS::s32)(now - t);
+    return (d > 0) ? (melonDS::u32)d : 0;
+}
+
 // UI handoff: the Qt thread posts a request and reads status; the emulation thread serves both.
 std::mutex gUiMx;
+enum UiWant { WANT_NONE = 0, WANT_HOST, WANT_JOIN, WANT_STOP, WANT_LAN_HOST, WANT_LAN_JOIN, WANT_LAN_STOP };
 struct UiRequest
 {
-    int want = 0;                   // 0 none, 1 host, 2 join, 3 stop
+    int want = 0;                   // one of the UiWant values
     sockaddr_in addr = {};
     char disp[96] = "";
     char name[40] = "";
     char code[8] = "";
+    char ip[32] = "";               // LAN join: the lobby's host
 };
 UiRequest gUiReq;
 MpOnlineStatus gUiStatus;
@@ -193,6 +210,20 @@ void setNonBlock(SOCKET s)
 {
     u_long nb = 1; ioctlsocket(s, FIONBIO, &nb);
     BOOL nd = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&nd, sizeof(nd));
+}
+
+// How a non-blocking connect is doing: 0 still trying, 1 connected, -1 failed.
+int connectState(SOCKET s)
+{
+    fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex);
+    FD_SET(s, &wr); FD_SET(s, &ex);
+    timeval tv = {0, 0};
+    if (select(FD_SETSIZE, NULL, &wr, &ex, &tv) <= 0) return 0;
+    if (FD_ISSET(s, &ex)) return -1;
+    // off Windows, a refused connect shows as writable with an error waiting
+    int err = 0; socklen_t len = sizeof(err);
+    if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len) != 0 || err != 0) return -1;
+    return 1;
 }
 
 enum { RL_DEAD = 0, RL_CONNECTING, RL_HANDSHAKE, RL_UP };
@@ -242,13 +273,10 @@ struct RelayLink
         if (st == RL_DEAD) return false;
         if (st == RL_CONNECTING)
         {
-            fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex);
-            FD_SET(s, &wr); FD_SET(s, &ex);
-            timeval tv = {0, 0};
-            int r = select(FD_SETSIZE, NULL, &wr, &ex, &tv);
-            if (r > 0 && FD_ISSET(s, &ex)) return false;
-            if (r > 0 && FD_ISSET(s, &wr)) st = RL_HANDSHAKE;
-            else return true;
+            int c = connectState(s);
+            if (c < 0) return false;
+            if (c == 0) return true;
+            st = RL_HANDSHAKE;
         }
         if (!out.empty())
         {
@@ -360,7 +388,7 @@ static bool fwRulePresent(const wchar_t* exe)
     return found;
 }
 
-static void ensureFirewall()
+static void ensureFirewall(void* parentWindow)
 {
     static bool once = false;
     if (once) return;
@@ -372,7 +400,7 @@ static void ensureFirewall()
 
     if (fwRulePresent(exe)) { printf("[BR] firewall rule ok\n"); return; }
 
-    if (MessageBoxW(NULL,
+    if (MessageBoxW((HWND)parentWindow,
         L"To let friends join your hosted game, Windows Firewall needs an\n"
         L"inbound rule for this emulator (without it, players outside your\n"
         L"PC usually can't connect even with the ports forwarded).\n\n"
@@ -393,7 +421,7 @@ static void ensureFirewall()
         ((INT_PTR)rc > 32) ? "repair launched" : "not added (admin prompt declined)");
 }
 #else
-static void ensureFirewall() {}
+static void ensureFirewall(void*) {}
 #endif
 
 struct Peer
@@ -401,6 +429,7 @@ struct Peer
     SOCKET s = INVALID_SOCKET;
     bool up = false;
     bool reserved = false;      // online host: an accept connection is in flight for this slot
+    melonDS::u32 rxMs = 0;      // when the last bytes arrived
     std::vector<melonDS::u8> rx, tx;
 };
 
@@ -412,8 +441,10 @@ struct Net
     SOCKET listener = INVALID_SOCKET;
     Peer peers[7];                      // host: slot i = role 2+i; join: peers[0] = host link
     bool connecting = false;
-    bool freshPeer = false;     // link just came up: resend party/pkt next pump
-    melonDS::u32 retryAt = 0;
+    bool freshPeer = false;     // someone needs our party/pkt again: resend them next pump
+    melonDS::u32 session = 0;   // counts sessions, so per-session state elsewhere can follow
+    melonDS::u32 lanRetryMs = 0;
+    std::vector<std::string> notices;   // for the on-screen messages
     int assignedRole = 0;               // join: role handed out by the host
 
     // ---- online relay session (0 = plain LAN transport, unchanged) ----
@@ -423,7 +454,9 @@ struct Net
     char roomCode[8] = "";              // host: assigned by the relay; join: target
     char lobbyName[40] = "Player";
     char onlineMsg[128] = "";           // connection state / last error, for the UI
-    bool onlineFatal = false;           // terminal error: stop, do not hammer the relay
+    bool onlineFatal = false;           // terminal error: the session ends after this tick
+    bool hadCode = false;               // host: this room had a code before
+    bool everLinked = false;            // the room worked before, so its code was right
     melonDS::u32 onlineRetryMs = 0;
     melonDS::u32 onlineLogMs = 0;
     melonDS::u32 ctlSeenMs = 0;         // last line from the relay control link
@@ -450,6 +483,7 @@ struct Net
     int upCount() const { int n=0; for (int i=0;i<7;i++) if (peers[i].up) n++; return n; }
 
     void setMsg(const char* m) { setStr(onlineMsg, m); }
+    void notice(const std::string& m) { if (notices.size() < 16) notices.push_back(m); }
 
     void setName(const char* nm)
     {
@@ -478,6 +512,7 @@ struct Net
         {
             memcpy(rname[role], myName, nl); rname[role][nl] = 0;
             rping[role] = myPingMs;
+            lobbySeen[role] = nowMs();
         }
     }
 
@@ -521,6 +556,27 @@ struct Net
             pongRx++;
             return true;
         }
+        if (n == 2 && rx[0] == 0xFB)                    // a game (re)started: it needs our party/pkt
+        {
+            if (rx[1] < 1 || rx[1] > 8 || !roleAllowed(pi, rx[1])) return true;
+            freshPeer = true;
+            if (myRole() == 1)
+                for (int pj = 0; pj < 7; pj++)
+                    if (pj != pi) enqueue(pj, rx, n);
+            return true;
+        }
+        if (n >= 2 && rx[0] == 0xFA)                    // the host's room has a new code
+        {
+            // only a joiner takes it, and only from the host link
+            melonDS::u32 cl = rx[1];
+            if (online != 2 || pi != 0 || cl < 1 || cl >= sizeof(roomCode) || n != 2 + cl) return true;
+            for (melonDS::u32 i = 0; i < cl; i++)
+                if (!isalnum(rx[2 + i])) return true;
+            memcpy(roomCode, rx + 2, cl); roomCode[cl] = 0;
+            char m[128]; snprintf(m, sizeof(m), "room %s (connected)", roomCode);
+            setMsg(m);
+            return true;
+        }
         if (n >= 5 && rx[0] == 0xFE)                    // lobby name announce
         {
             int r = rx[1];
@@ -533,9 +589,11 @@ struct Net
                 char nm[24]; memcpy(nm, rx + 5, nl); nm[nl] = 0;
                 for (char* c = nm; *c; c++) if ((unsigned char)*c < 0x20 || *c == 0x7F) *c = '?';
                 bool isNew = (lobbySeen[r] == 0) || strcmp(rname[r], nm) != 0;
+                if (lobbySeen[r] == 0)
+                    notice(std::string((r == 1) ? "Connected to " : "") + nm + ((r == 1) ? "" : " joined"));
                 memcpy(rname[r], nm, nl + 1);
                 rping[r] = png;
-                lobbySeen[r] = GetTickCount();
+                lobbySeen[r] = nowMs();
                 if (isNew)
                 {
                     printf("[BR] lobby name: role %d = \"%s\" (ping %u ms)\n", r, rname[r], png);
@@ -571,7 +629,7 @@ struct Net
             melonDS::u8 tag = 0;
             melonDS::u32 n = peekFrame(pi, tag);
             if (!n || n > 64) return;
-            if (tag != 0xFF && tag != 0xFE && tag != 0xFD && tag != 0xFC) return;
+            if (tag < 0xFA) return;
             melonDS::u8 buf[64];
             melonDS::u32 got = recvFrame(pi, buf, sizeof(buf));
             if (!got) return;
@@ -580,40 +638,80 @@ struct Net
     }
 
     // Send our name twice a second; clients also ping the host.
-    void lobbyTick(melonDS::u32 frame)
+    void lobbyTick(melonDS::u32 now)
     {
         for (int i = 0; i < 7; i++) drainControl(i);
+
+        // players who went quiet leave the list
+        for (int r = 1; r <= 8; r++)
+            if (lobbySeen[r] && r != myRole() && msSince(now, lobbySeen[r]) > PEER_DEAD_MS) forgetRole(r);
+
         if (!anyUp()) return;
-        if ((mode == 1 || assignedRole) && frame - lastNameF >= 30)
+        if ((mode == 1 || assignedRole) && now - lastNameF >= 500)
         {
-            lastNameF = frame;
+            lastNameF = now;
             sendName(myRole());
         }
-        if (mode == 2 && frame - lastPingF >= 30)
+        if (mode == 2 && now - lastPingF >= 500)
         {
-            lastPingF = frame;
+            lastPingF = now;
             sendPing(myRole());
         }
     }
 
+    void forgetRole(int r)
+    {
+        rname[r][0] = 0; rping[r] = 0; lobbySeen[r] = 0;
+    }
+
+    // Ask everyone to send their party and packet again.
+    void askResend()
+    {
+        melonDS::u8 buf[2] = { 0xFB, (melonDS::u8)myRole() };
+        sendAll(buf, 2);
+        freshPeer = true;
+    }
+
+    // Joiners need the current code to get back in after a drop.
+    void sendRoomCode(int i)
+    {
+        size_t cl = strlen(roomCode);
+        if (online != 1 || !cl) return;
+        melonDS::u8 buf[2 + sizeof(roomCode)] = { 0xFA, (melonDS::u8)cl };
+        memcpy(buf + 2, roomCode, cl);
+        enqueue(i, buf, (melonDS::u32)(2 + cl));
+    }
+
     void startHost()
     {
-        ensureFirewall();
         ensureName();
         WSADATA w; WSAStartup(MAKEWORD(2,2), &w);
         mode = 1; started = true;
+        session++;
+        if (!openListener()) notice("Couldn't open the port for the LAN game, retrying");
+    }
+
+    bool openListener()
+    {
         listener = socket(AF_INET, SOCK_STREAM, 0);
-        if (listener == INVALID_SOCKET) { mode = 0; return; }
+        if (listener == INVALID_SOCKET) return false;
         BOOL yes = TRUE;
+#ifdef _WIN32
+        // SO_REUSEADDR would let a second copy of the emulator take the same port
+        setsockopt(listener, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&yes, sizeof(yes));
+#else
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof(yes));
+#endif
         sockaddr_in a; memset(&a, 0, sizeof(a));
         a.sin_family = AF_INET; a.sin_addr.s_addr = INADDR_ANY; a.sin_port = htons(PORT);
         if (bind(listener, (sockaddr*)&a, sizeof(a)) != 0 || listen(listener, 3) != 0)
         {
-            closesocket(listener); listener = INVALID_SOCKET; mode = 0; return;
+            closesocket(listener); listener = INVALID_SOCKET;
+            return false;
         }
         setNonBlock(listener);
         printf("[BR] hosting on :%d\n", PORT);
+        return true;
     }
 
     void startJoin(const char* ip)
@@ -622,13 +720,14 @@ struct Net
         WSADATA w; WSAStartup(MAKEWORD(2,2), &w);
         if (ip && ip[0]) { strncpy(joinIP, ip, sizeof(joinIP)-1); joinIP[sizeof(joinIP)-1] = 0; }
         mode = 2; started = true;
+        session++;
     }
 
     // Online host: outbound only, so no listener, beacon or firewall prompt.
     void startHostOnline(const sockaddr_in& addr, const char* disp, const char* name)
     {
         WSADATA w; WSAStartup(MAKEWORD(2,2), &w);
-        mode = 1; online = 1; started = true;
+        mode = 1; online = 1; started = true; session++;
         relayAddr = addr;
         setStr(relaySrv, disp);
         if (name && name[0]) setStr(lobbyName, name);
@@ -644,7 +743,7 @@ struct Net
                          const char* code, const char* name)
     {
         WSADATA w; WSAStartup(MAKEWORD(2,2), &w);
-        mode = 2; online = 2; started = true;
+        mode = 2; online = 2; started = true; session++;
         relayAddr = addr;
         setStr(relaySrv, disp);
         if (name && name[0]) setStr(lobbyName, name);
@@ -667,7 +766,7 @@ struct Net
     // LAN discovery beacon (UDP :7821), so DeSmuME and BizHawk can find a melonDS host.
     SOCKET beaconTx = INVALID_SOCKET;
     melonDS::u32 lastBeacon = 0;
-    void beaconTick(melonDS::u32 frame, melonDS::u8 players)
+    void beaconTick(melonDS::u32 now, melonDS::u8 players)
     {
         if (mode != 1) return;
         if (online) return;     // relayed room: no LAN peer could use this advert
@@ -677,8 +776,8 @@ struct Net
             if (beaconTx == INVALID_SOCKET) return;
             BOOL b = TRUE; setsockopt(beaconTx, SOL_SOCKET, SO_BROADCAST, (const char*)&b, sizeof(b));
         }
-        if (frame - lastBeacon < 60) return;
-        lastBeacon = frame;
+        if (now - lastBeacon < 1000) return;
+        lastBeacon = now;
         melonDS::u8 buf[32]; memset(buf, 0, sizeof(buf));
         memcpy(buf, "PLATMP", 6); buf[6] = WIREVER; buf[7] = players;
         char nm[24]; DWORD n = 24; if (!GetComputerNameA(nm, &n)) { strcpy(nm, "melonDS"); n = 7; }
@@ -691,18 +790,37 @@ struct Net
     void dropPeer(int i)
     {
         Peer& p = peers[i];
+        if (p.up)
+        {
+            // forget who was behind the link, so their return is news again
+            int r = (mode == 2) ? 1 : 2 + i;
+            if (lobbySeen[r])
+                notice((mode == 2) ? "Lost the connection, reconnecting..."
+                                   : std::string(rname[r]) + " disconnected");
+            if (mode == 2) { for (r = 1; r <= 8; r++) if (r != myRole()) forgetRole(r); }
+            else forgetRole(r);
+        }
         if (p.s != INVALID_SOCKET) closesocket(p.s);
         p.s = INVALID_SOCKET; p.up = false; p.reserved = false;
         p.rx.clear(); p.tx.clear();
-        if (mode == 2) connecting = false;
+        if (mode == 2) { connecting = false; lanRetryMs = nowMs() + LAN_RETRY_MS; }
         if (online == 2 && i == 0)
         {
             // Relayed link died: redial the room after the protocol's backoff.
-            onlineRetryMs = SDL_GetTicks() + RELAY_RETRY_MS;
+            onlineRetryMs = nowMs() + RELAY_RETRY_MS;
             setMsg("link lost, reconnecting");
             printf("[BR] online join: link lost, redialling room %s\n", roomCode);
             fflush(stdout);
         }
+    }
+
+    // The slot (and so the role) for someone joining now, or -1. A link that went quiet without
+    // closing is most likely the same player coming back, so they take it over and keep their role.
+    int slotForJoiner(melonDS::u32 now) const
+    {
+        for (int i = 0; i < 7; i++)
+            if (peers[i].up ? (msSince(now, peers[i].rxMs) > PEER_SILENT_MS) : !peers[i].reserved) return i;
+        return -1;
     }
 
     // ---- online relay state machines ---------------------------------------
@@ -711,11 +829,13 @@ struct Net
     void applyErr(const char* tok, melonDS::u32 now, const char* who)
     {
         char m[128];
-        snprintf(m, sizeof(m), "%s", relayErrText(tok));
+        snprintf(m, sizeof(m), "%s", (everLinked && !strcmp(tok, "NOROOM"))
+            ? "the room closed, ask the host for the new room code" : relayErrText(tok));
         setMsg(m);
         if (relayErrTerminal(tok))
         {
             onlineFatal = true;
+            notice(std::string("Online game: ") + m);
             printf("[BR] online %s: %s (ERR %s) - stopping\n", who, m, tok);
         }
         else
@@ -728,9 +848,7 @@ struct Net
 
     void startAccept(int tid, melonDS::u32 now)
     {
-        int slot = -1, ai = -1;
-        for (int i = 0; i < 7; i++)
-            if (!peers[i].up && !peers[i].reserved) { slot = i; break; }
+        int slot = slotForJoiner(now), ai = -1;
         for (int i = 0; i < 7; i++)
             if (acc[i].l.st == RL_DEAD) { ai = i; break; }
         if (slot < 0 || ai < 0)
@@ -743,6 +861,7 @@ struct Net
         char hello[128];
         snprintf(hello, sizeof(hello), "PMRELAY1 ACCEPT %s %d\n", roomCode, tid);
         if (!acc[ai].l.begin(relayAddr, hello, now)) return;
+        if (peers[slot].up) dropPeer(slot);
         acc[ai].slot = slot; acc[ai].ticket = tid;
         peers[slot].reserved = true;
         printf("[BR] online host: ticket %d -> accept connection (slot %d, role %d)\n",
@@ -758,8 +877,10 @@ struct Net
         p.tx.clear();
         p.s = l.release();
         p.up = true; p.reserved = false;
+        p.rxMs = nowMs();
         connecting = false;
         freshPeer = true;
+        everLinked = true;
     }
 
     void acceptTick(int i, melonDS::u32 now)
@@ -786,6 +907,7 @@ struct Net
                 melonDS::u8 ctlf[4] = { 2, 0, 0xFF, (melonDS::u8)(2 + slot) };
                 peers[slot].tx.insert(peers[slot].tx.end(), ctlf, ctlf + 4);
                 flush(slot);
+                sendRoomCode(slot);
                 printf("[BR] peer accepted (online ticket %d) -> role %d (%u leftover byte(s))\n",
                     a.ticket, 2 + slot, leftover);
                 fflush(stdout);
@@ -828,8 +950,6 @@ struct Net
         bool bad = !ctl.pump() || ctl.overflow();
         bool said = false;      // an ERR reply already explained itself
         if (!bad && ctl.st != RL_UP && now - ctl.startMs > RELAY_HS_MS) bad = true;
-        // the relay pings every 30 s, so long silence means the room is gone
-        if (!bad && ctl.st == RL_UP && now - ctlSeenMs > 120000) bad = true;
         std::string line;
         while (!bad && ctl.takeLine(line))
         {
@@ -843,6 +963,9 @@ struct Net
                 char m[128];
                 snprintf(m, sizeof(m), "room code %s on %s", roomCode, relaySrv);
                 setMsg(m);
+                notice(std::string(hadCode ? "New room code: " : "Room code: ") + roomCode);
+                hadCode = true;
+                for (int i = 0; i < 7; i++) if (peers[i].up) sendRoomCode(i);
                 printf("[BR] online room code %s on %s\n", roomCode, relaySrv);
                 fflush(stdout);
             }
@@ -854,6 +977,9 @@ struct Net
                 bad = true; said = true;
             }
         }
+
+        // the relay pings every 30 s, so long silence means the room is gone
+        if (!bad && ctl.st == RL_UP && msSince(now, ctlSeenMs) > 120000) bad = true;
 
         if (bad)
         {
@@ -929,9 +1055,19 @@ struct Net
 
     void onlineTick()
     {
-        melonDS::u32 now = SDL_GetTicks();
+        melonDS::u32 now = nowMs();
         if (online == 1) hostOnlineTick(now);
         else if (online == 2) joinOnlineTick(now);
+
+        if (onlineFatal)
+        {
+            // over for good: end the session, but keep the reason on show
+            char why[128]; setStr(why, onlineMsg);
+            shutdown();
+            setMsg(why);
+            publishStatus();
+            return;
+        }
 
         // Periodic lobby status line.
         if (now - onlineLogMs >= 10000)
@@ -971,88 +1107,131 @@ struct Net
         }
     }
 
-    // Pick up a start/stop request from the Qt thread. Runs before LAN-follow, so online wins.
+    // Pick up a start/stop request from the Qt thread. An online game and a LAN game replace each other.
     void pollRequest()
     {
         UiRequest r;
         {
             std::lock_guard<std::mutex> lk(gUiMx);
-            if (!gUiReq.want) return;
+            if (gUiReq.want == WANT_NONE) return;
             r = gUiReq;
-            gUiReq.want = 0;
+            gUiReq.want = WANT_NONE;
         }
+        if (r.want == WANT_LAN_STOP && online) return;
         shutdown();
         started = true;
-        if (r.want == 1) startHostOnline(r.addr, r.disp, r.name);
-        else if (r.want == 2) startJoinOnline(r.addr, r.disp, r.code, r.name);
-        else
+        setMsg("");
+        switch (r.want)
         {
-            setMsg("");
-            printf("[BR] online: session stopped\n");
+        case WANT_HOST: startHostOnline(r.addr, r.disp, r.name); break;
+        case WANT_JOIN: startJoinOnline(r.addr, r.disp, r.code, r.name); break;
+        case WANT_LAN_HOST: startHost(); break;
+        case WANT_LAN_JOIN: startJoin(r.ip); break;
+        default:
+            printf("[BR] session stopped\n");
             fflush(stdout);
+            break;
         }
         publishStatus();
     }
 
-    void tick(melonDS::u32 frame)
+    void tick()
     {
         if (mode == 0) return;
+        melonDS::u32 now = nowMs();
+
+        // read first, so a stall of our own doesn't make the others look silent
+        for (int i = 0; i < 7; i++)
+        {
+            flush(i); pumpRecv(i);
+            if (peers[i].up && msSince(now, peers[i].rxMs) > PEER_DEAD_MS)
+            {
+                printf("[BR] link %d went silent, dropping it\n", i);
+                fflush(stdout);
+                dropPeer(i);
+            }
+        }
+
         if (online) onlineTick();
-        else if (mode == 1 && listener != INVALID_SOCKET)
-        {
-            for (int i = 0; i < 7; i++)
-            {
-                if (peers[i].up) continue;
-                SOCKET s = accept(listener, NULL, NULL);
-                if (s == INVALID_SOCKET) break;
-                setNonBlock(s);
-                peers[i].s = s; peers[i].up = true; freshPeer = true;
-                melonDS::u8 ctl[4] = { 2, 0, 0xFF, (melonDS::u8)(2 + i) };
-                peers[i].tx.insert(peers[i].tx.end(), ctl, ctl + 4);
-                printf("[BR] peer accepted -> role %d\n", 2 + i);
-            }
-        }
-        else if (mode == 2 && !peers[0].up)
-        {
-            Peer& h = peers[0];
-            if (connecting)
-            {
-                fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex);
-                FD_SET(h.s, &wr); FD_SET(h.s, &ex);
-                timeval tv = {0,0};
-                int r = select(FD_SETSIZE, NULL, &wr, &ex, &tv);
-                if (r > 0 && FD_ISSET(h.s, &wr)) { h.up = true; connecting = false; freshPeer = true; printf("[BR] connected to %s\n", joinIP); }
-                else if (r > 0 && FD_ISSET(h.s, &ex)) { dropPeer(0); retryAt = frame + 120; }
-            }
-            else if (frame >= retryAt)
-            {
-                h.s = socket(AF_INET, SOCK_STREAM, 0);
-                if (h.s == INVALID_SOCKET) { retryAt = frame + 120; return; }
-                setNonBlock(h.s);
-                sockaddr_in a; memset(&a, 0, sizeof(a));
-                a.sin_family = AF_INET; a.sin_port = htons(PORT);
-                inet_pton(AF_INET, joinIP, &a.sin_addr);
-                int r = ::connect(h.s, (sockaddr*)&a, sizeof(a));
-                if (r == 0) { h.up = true; freshPeer = true; printf("[BR] connected to %s\n", joinIP); }
-                else if (WSAGetLastError() == WSAEWOULDBLOCK) connecting = true;
-                else { dropPeer(0); retryAt = frame + 120; }
-            }
-        }
-        for (int i = 0; i < 7; i++) { flush(i); pumpRecv(i); }
-        lobbyTick(frame);
+        else if (mode == 1) lanHostTick(now);
+        else if (!peers[0].up) lanJoinTick(now);
+        if (mode == 0) return;
+        lobbyTick(now);
     }
 
-    void enqueue(int i, const melonDS::u8* p, melonDS::u32 n)
+    void lanHostTick(melonDS::u32 now)
+    {
+        if (listener == INVALID_SOCKET)
+        {
+            if (now < lanRetryMs) return;
+            lanRetryMs = now + LAN_RETRY_MS;
+            if (!openListener()) return;
+        }
+        for (;;)
+        {
+            SOCKET s = accept(listener, NULL, NULL);
+            if (s == INVALID_SOCKET) return;
+            int slot = slotForJoiner(now);
+            if (slot < 0) { closesocket(s); return; }
+            if (peers[slot].up) dropPeer(slot);
+            setNonBlock(s);
+            Peer& p = peers[slot];
+            p.s = s; p.up = true; p.rxMs = now;
+            freshPeer = true;
+            melonDS::u8 ctl[4] = { 2, 0, 0xFF, (melonDS::u8)(2 + slot) };
+            p.tx.insert(p.tx.end(), ctl, ctl + 4);
+            printf("[BR] peer accepted -> role %d\n", 2 + slot);
+        }
+    }
+
+    void lanJoinTick(melonDS::u32 now)
+    {
+        Peer& h = peers[0];
+        int c = 0;
+        if (connecting) c = connectState(h.s);
+        else if (now >= lanRetryMs)
+        {
+            lanRetryMs = now + LAN_RETRY_MS;
+            h.s = socket(AF_INET, SOCK_STREAM, 0);
+            if (h.s == INVALID_SOCKET) return;
+            setNonBlock(h.s);
+            sockaddr_in a; memset(&a, 0, sizeof(a));
+            a.sin_family = AF_INET; a.sin_port = htons(PORT);
+            inet_pton(AF_INET, joinIP, &a.sin_addr);
+            int r = ::connect(h.s, (sockaddr*)&a, sizeof(a));
+            if (r == 0) c = 1;
+            else if (WSAGetLastError() == WSAEWOULDBLOCK) connecting = true;
+            else c = -1;
+        }
+        if (c < 0) dropPeer(0);
+        else if (c > 0)
+        {
+            connecting = false;
+            h.up = true; h.rxMs = now;
+            freshPeer = true;
+            printf("[BR] connected to %s\n", joinIP);
+        }
+    }
+
+    // False when the frame couldn't be queued, because that player's link is too far behind.
+    bool enqueue(int i, const melonDS::u8* p, melonDS::u32 n)
     {
         Peer& pr = peers[i];
-        if (!pr.up || n == 0 || n > MAXFRAME) return;
-        if (pr.tx.size() > 512*1024) return;
+        if (!pr.up || n == 0 || n > MAXFRAME) return true;
+        // the per-frame bundle is out of date by the next frame: never let it fill the queue
+        if (pr.tx.size() > ((p[0] == 1) ? 32u*1024 : 512u*1024)) return false;
         melonDS::u8 hdr[2] = { (melonDS::u8)(n & 0xFF), (melonDS::u8)(n >> 8) };
         pr.tx.insert(pr.tx.end(), hdr, hdr + 2);
         pr.tx.insert(pr.tx.end(), p, p + n);
         flush(i);
+        return true;
     }
-    void sendAll(const melonDS::u8* p, melonDS::u32 n) { for (int i=0;i<7;i++) enqueue(i, p, n); }
+    bool sendAll(const melonDS::u8* p, melonDS::u32 n)
+    {
+        bool ok = true;
+        for (int i = 0; i < 7; i++) ok &= enqueue(i, p, n);
+        return ok;
+    }
 
     void flush(int i)
     {
@@ -1071,7 +1250,7 @@ struct Net
         for (;;)
         {
             int r = ::recv(p.s, tmp, sizeof(tmp), 0);
-            if (r > 0) { p.rx.insert(p.rx.end(), tmp, tmp + r); if (p.rx.size() > 1024*1024) { dropPeer(i); return; } }
+            if (r > 0) { p.rxMs = nowMs(); p.rx.insert(p.rx.end(), tmp, tmp + r); if (p.rx.size() > 1024*1024) { dropPeer(i); return; } }
             else if (r == 0) { dropPeer(i); return; }
             else { if (WSAGetLastError() != WSAEWOULDBLOCK) dropPeer(i); return; }
         }
@@ -1092,6 +1271,7 @@ struct Net
 
     void shutdown()
     {
+        for (int r = 1; r <= 8; r++) forgetRole(r);     // first, so nobody is announced as leaving
         online = 0;                 // before dropPeer: no "redial the room" here
         for (int i=0;i<7;i++) dropPeer(i);
         if (beaconTx != INVALID_SOCKET) { closesocket(beaconTx); beaconTx = INVALID_SOCKET; }
@@ -1099,7 +1279,9 @@ struct Net
         ctl.close(); jlink.close();
         for (int i=0;i<7;i++) { acc[i].l.close(); acc[i].slot = -1; acc[i].ticket = 0; }
         roomCode[0] = 0; onlineFatal = false; onlineRetryMs = 0;
-        assignedRole = 0;
+        hadCode = false; everLinked = false;
+        connecting = false; lanRetryMs = 0;
+        assignedRole = 0; myPingMs = 0;
         mode = 0;
     }
 };
@@ -1108,26 +1290,62 @@ Net gNet;
 
 struct BridgeSt
 {
-    melonDS::u32 frame = 0;
-    melonDS::u32 disc = 0, ctl = 0;
-    melonDS::u32 exportBlk = 0, importBlk = 0, partyExp = 0, partyImp = 0;
-    melonDS::u32 pktExp = 0, pktImp = 0, owExp = 0, owImp = 0;
-    melonDS::u32 blkN = 0, partyN = 0;
-    melonDS::u32 blkSize = 0, partySize = 0, pktSize = 0;
+    // ---- the running game: looked up again whenever it stops, resets or changes ----
+    struct Rom
+    {
+        melonDS::u32 disc = 0, ctl = 0;
+        melonDS::u32 exportBlk = 0, importBlk = 0, partyExp = 0, partyImp = 0;
+        melonDS::u32 pktExp = 0, pktImp = 0, owExp = 0, owImp = 0;
+        melonDS::u32 blkN = 0, partyN = 0;
+        melonDS::u32 blkSize = 0, partySize = 0, pktSize = 0;
+        bool inGame = false;
+        bool battleShared = false;  // latched for the rest of a battle once it proves shared
+        melonDS::u8 lastPairRole = 0xFF, lastOwnInBattle = 0;
+        melonDS::u32 hangFC = 0, hangSince = 0;
+        int hangDumps = 0;
+    } rom;
+    melonDS::u32 nextScanMs = 0;
+
+    // ---- the link: starts over with every session ----
+    struct Link
+    {
+        std::vector<melonDS::u8> lastParty, lastPkt;
+        melonDS::u32 lastBundleMs = 0;
+        melonDS::u32 roleSeenAt[9] = {0};   // ms, 0 = never
+    } link;
+    melonDS::u32 session = 0;
+    bool toldGame = false;      // the game was last told that a session is on
+
     melonDS::u8 beat = 0;
-    std::vector<melonDS::u8> lastParty, lastPkt;
-    melonDS::u32 roleSeenAt[9] = {0};
+    melonDS::u32 now = 0, lastLogMs = 0;
     melonDS::u32 dbgTx = 0, dbgRx = 0, dbgPktTx = 0, dbgPktRx = 0;
-    bool battleShared = false;  // latched for the rest of a battle once it proves shared
     bool blockSpeed = false;    // fast-forward and speed-up are off while this is set
+
+    void ResetRom() { rom = Rom(); nextScanMs = 0; blockSpeed = false; }
+
+    bool Seen(int role, melonDS::u32 withinMs) const
+    {
+        return link.roleSeenAt[role] != 0 && now - link.roleSeenAt[role] <= withinMs;
+    }
 
     melonDS::u8 FreshPeerMask(int myRole) const
     {
         melonDS::u8 m = 0;
         for (int r = 1; r <= 8; r++)
-            if (r != myRole && roleSeenAt[r] != 0 && frame - roleSeenAt[r] <= 180)
+            if (r != myRole && Seen(r, 3000))
                 m |= (melonDS::u8)(1 << (r - 1));
         return m;
+    }
+
+    // With 2+ others in game, the pairwise import only takes the chosen partner. A little longer
+    // than the mask, so a hiccup doesn't change it, but someone who came back in another role
+    // stops counting twice.
+    bool Strict(int myRole) const
+    {
+        int others = 0;
+        for (int r = 1; r <= 8; r++)
+            if (r != myRole && Seen(r, 5000)) others++;
+        return others >= 2;
     }
 };
 BridgeSt gBr;
@@ -1141,301 +1359,322 @@ melonDS::u8* apPtr(melonDS::NDS* nds, melonDS::u32 addr)
     return &nds->MainRAM[addr & nds->MainRAMMask];
 }
 
-void BridgePump(melonDS::NDS* nds)
+// The table and control block a Project PM game publishes in main RAM. Checked on every pump, because
+// a reset or another ROM can move or remove them at any time.
+bool BridgeTableValid(melonDS::NDS* nds, melonDS::u32 disc)
+{
+    if (apRd32(nds, disc) != 0xCAFE1234 || apRd32(nds, disc + 4) != 0x5678CAFE) return false;
+    melonDS::u32 ctl = apRd32(nds, disc + 31*4);
+    return (ctl >> 24) == 0x02 && apRd32(nds, ctl) == 0x42524731;
+}
+
+bool BridgeFindRom(melonDS::NDS* nds)
 {
     using namespace melonDS;
-    gBr.frame++;
-    gBr.blockSpeed = false;         // recomputed at the end of a full pump
 
-    mpnet::gNet.pollRequest();      // Host/Join Online Game... from the menu
-    if (mpnet::gNet.mode == 0)
+    if (gBr.rom.disc && !BridgeTableValid(nds, gBr.rom.disc)) gBr.ResetRom();
+    if (!gBr.rom.disc)
     {
-        // No env config: follow the melonDS LAN lobby (host starts the bridge host, joiner connects to the lobby host).
-        if (MPInterface::GetType() == MPInterface_LAN)
+        if (gBr.now < gBr.nextScanMs) return false;
+        gBr.nextScanMs = gBr.now + 1000;
+        for (u32 off = 0; off < 0x400000 - 32*4; off += 4)
         {
-            LAN& lan = (LAN&)MPInterface::Get();
-            if (lan.GetIsHost())
+            if (*(u32*)&nds->MainRAM[off] == 0xCAFE1234 && BridgeTableValid(nds, 0x02000000 + off))
             {
-                mpnet::gNet.startHost();
-            }
-            else if (lan.GetMyPlayerID() > 0)
-            {
-                melonDS::u32 ha = lan.GetHostAddress();
-                if (ha)
-                {
-                    char ip[32];
-                    snprintf(ip, sizeof(ip), "%u.%u.%u.%u",
-                        ha & 0xFF, (ha >> 8) & 0xFF, (ha >> 16) & 0xFF, (ha >> 24) & 0xFF);
-                    mpnet::gNet.startJoin(ip);
-                }
-            }
-        }
-        if (mpnet::gNet.mode == 0) return;
-    }
-    mpnet::gNet.tick(gBr.frame);
-
-    // A peer link just came up: clear the send caches so party/pkt are resent.
-    if (mpnet::gNet.freshPeer)
-    {
-        mpnet::gNet.freshPeer = false;
-        gBr.lastParty.clear();
-        gBr.lastPkt.clear();
-    }
-
-    if (!gBr.disc)
-    {
-        if ((gBr.frame % 60) != 0) return;
-        for (u32 off = 0; off < 0x400000 - 16; off += 4)
-        {
-            if (*(u32*)&nds->MainRAM[off] == 0xCAFE1234
-                && *(u32*)&nds->MainRAM[off+4] == 0x5678CAFE)
-            {
-                gBr.disc = 0x02000000 + off;
+                gBr.rom.disc = 0x02000000 + off;
                 break;
             }
         }
-        if (!gBr.disc) return;
-
-        gBr.exportBlk = apRd32(nds, gBr.disc + 2*4);
-        gBr.importBlk = apRd32(nds, gBr.disc + 3*4);
-        gBr.partyExp  = apRd32(nds, gBr.disc + 4*4);
-        gBr.partyImp  = apRd32(nds, gBr.disc + 5*4);
-        gBr.pktExp    = apRd32(nds, gBr.disc + 12*4);
-        gBr.pktImp    = apRd32(nds, gBr.disc + 13*4);
-        gBr.owExp     = apRd32(nds, gBr.disc + 14*4);
-        gBr.owImp     = apRd32(nds, gBr.disc + 15*4);
-        gBr.blkSize   = apRd32(nds, gBr.disc + 20*4) & 0xFFFF;
-        gBr.blkN      = apRd32(nds, gBr.disc + 25*4);
-        gBr.partyN    = apRd32(nds, gBr.disc + 26*4);
-        gBr.ctl       = apRd32(nds, gBr.disc + 31*4);
+        if (!gBr.rom.disc) return false;
     }
-    if (!gBr.ctl || apRd32(nds, gBr.ctl) != 0x42524731) return;
 
-    gBr.partySize = apRd16s(nds, gBr.ctl + 10) & 0xFFFF;
-    gBr.pktSize   = apRd16s(nds, gBr.ctl + 12) & 0xFFFF;
+    BridgeSt::Rom& rom = gBr.rom;
+    rom.exportBlk = apRd32(nds, rom.disc + 2*4);
+    rom.importBlk = apRd32(nds, rom.disc + 3*4);
+    rom.partyExp  = apRd32(nds, rom.disc + 4*4);
+    rom.partyImp  = apRd32(nds, rom.disc + 5*4);
+    rom.pktExp    = apRd32(nds, rom.disc + 12*4);
+    rom.pktImp    = apRd32(nds, rom.disc + 13*4);
+    rom.owExp     = apRd32(nds, rom.disc + 14*4);
+    rom.owImp     = apRd32(nds, rom.disc + 15*4);
+    rom.blkSize   = apRd32(nds, rom.disc + 20*4) & 0xFFFF;
+    rom.blkN      = apRd32(nds, rom.disc + 25*4);
+    rom.partyN    = apRd32(nds, rom.disc + 26*4);
+    rom.ctl       = apRd32(nds, rom.disc + 31*4);
+    rom.partySize = apRd16s(nds, rom.ctl + 10) & 0xFFFF;
+    rom.pktSize   = apRd16s(nds, rom.ctl + 12) & 0xFFFF;
+    return true;
+}
 
-    apWr8(nds, gBr.ctl + 6, ++gBr.beat);   // fork heartbeat
+// Our mailboxes to everyone.
+void BridgeSend(melonDS::NDS* nds, int myRole)
+{
+    using namespace melonDS;
+    const BridgeSt::Rom& rom = gBr.rom;
+    u8 buf[2100];
 
-    u8 wanted = apRd8(nds, gBr.ctl + 4);
-    bool inGame = (wanted && gBr.blkSize != 0 && gBr.blkSize <= 512
-        && gBr.partySize != 0 && gBr.partySize <= 2048
-        && gBr.pktSize != 0 && gBr.pktSize <= 2048);
+    // bundle: [1][role][blkSize u16][block][ow 48], every frame, but no faster than real time
+    // needs: fast forward would only flood the link
+    if (gBr.now - gBr.link.lastBundleMs >= 12)
+    {
+        gBr.link.lastBundleMs = gBr.now;
+        buf[0] = 1; buf[1] = (u8)myRole;
+        buf[2] = (u8)(rom.blkSize & 0xFF); buf[3] = (u8)(rom.blkSize >> 8);
+        memcpy(buf + 4, apPtr(nds, rom.exportBlk), rom.blkSize);
+        memcpy(buf + 4 + rom.blkSize, apPtr(nds, rom.owExp), 48);
+        mpnet::gNet.sendAll(buf, 4 + rom.blkSize + 48); gBr.dbgTx++;
+    }
+
+    // party and pkt: on content change. One that couldn't be queued counts as unsent.
+    auto sendChanged = [&](u8 tag, u32 addr, u32 size, std::vector<u8>& last)
+    {
+        const u8* data = apPtr(nds, addr);
+        if (last.size() == size && memcmp(last.data(), data, size) == 0) return false;
+        last.assign(data, data + size);
+        buf[0] = tag; buf[1] = (u8)myRole;
+        buf[2] = (u8)(size & 0xFF); buf[3] = (u8)(size >> 8);
+        memcpy(buf + 4, data, size);
+        if (!mpnet::gNet.sendAll(buf, 4 + size)) last.clear();
+        return true;
+    };
+    sendChanged(2, rom.partyExp, rom.partySize, gBr.link.lastParty);
+    if (sendChanged(3, rom.pktExp, rom.pktSize, gBr.link.lastPkt)) gBr.dbgPktTx++;
+}
+
+// Everyone's mailboxes to us (per peer link; the host relays). Without a game (nds is null) the
+// frames are still read, or they would pile up until the link drops.
+void BridgeReceive(melonDS::NDS* nds, int myRole)
+{
+    using namespace melonDS;
+    const BridgeSt::Rom& rom = gBr.rom;
+    u8 rx[2100];
+    u32 n;
+    for (int pi = 0; pi < 7; pi++)
+    while ((n = mpnet::gNet.recvFrame(pi, rx, sizeof(rx))) > 0)
+    {
+        gBr.dbgRx++;
+        // Take control frames out before the bundle path.
+        if (mpnet::gNet.handleCtlFrame(pi, rx, n, myRole)) continue;
+        if (n < 4) continue;
+        int tag = rx[0], r = rx[1];
+        u32 sz = (u32)(rx[2] | (rx[3] << 8));
+        if (r < 1 || r > 8 || r == myRole) continue;
+        if (!mpnet::gNet.roleAllowed(pi, r)) continue;
+        if (n < 4 + sz) continue;
+
+        // Host relay: forward each client's bundle to the other clients.
+        if (myRole == 1)
+            for (int pj = 0; pj < 7; pj++)
+                if (pj != pi) mpnet::gNet.enqueue(pj, rx, n);
+
+        if (tag >= 1 && tag <= 3)
+        {
+            // Peer newly in game: resend our party/pkt.
+            if (!gBr.Seen(r, 3000))
+            {
+                gBr.link.lastParty.clear();
+                gBr.link.lastPkt.clear();
+            }
+            // game presence only: lobby idlers do not count
+            gBr.link.roleSeenAt[r] = gBr.now;
+        }
+        if (!nds) continue;
+
+        // The pairwise import only takes the chosen partner (pairRole at OW export +0x18).
+        u8 pairRole = apRd8(nds, rom.owExp + 0x18);
+        bool paired = (pairRole == 0 && !gBr.Strict(myRole)) || r == (int)pairRole;
+
+        if (tag == 1 && sz == rom.blkSize && n >= 4 + sz + 48)
+        {
+            rx[4 + 0x12] = (u8)r;   // stamp the sender's role into the block
+            if (paired) memcpy(apPtr(nds, rom.importBlk), rx + 4, sz);
+            if (rom.blkN) memcpy(apPtr(nds, rom.blkN + (r-1)*sz), rx + 4, sz);
+            memcpy(apPtr(nds, rom.owImp + (r-1)*48), rx + 4 + sz, 48);
+        }
+        else if (tag == 2 && sz == rom.partySize)
+        {
+            if (paired) memcpy(apPtr(nds, rom.partyImp), rx + 4, sz);
+            if (rom.partyN) memcpy(apPtr(nds, rom.partyN + (r-1)*sz), rx + 4, sz);
+        }
+        else if (tag == 3 && sz == rom.pktSize)
+        {
+            memcpy(apPtr(nds, rom.pktImp + (r-1)*sz), rx + 4, sz);
+            gBr.dbgPktRx++;
+        }
+    }
+}
+
+// For chasing game crashes (set MELONDS_PM_HANGLOG): when the overworld frame counter freezes
+// during a session, dump the ARM9 registers. Off by default, as battles freeze it too.
+void BridgeHangLog(melonDS::NDS* nds, int myRole, bool wanted)
+{
+    static const bool enabled = getenv("MELONDS_PM_HANGLOG") != nullptr;
+    if (!enabled) return;
+
+    BridgeSt::Rom& rom = gBr.rom;
+    melonDS::u32 fcNow = apRd32(nds, rom.owExp + 0x0C);
+    if (fcNow != rom.hangFC || !rom.hangSince)
+    {
+        rom.hangFC = fcNow;
+        rom.hangSince = gBr.now;
+        rom.hangDumps = 0;
+        return;
+    }
+    if (!wanted || gBr.now - rom.hangSince <= 3000 || rom.hangDumps >= 24) return;
+
+    FILE* cf = fopen("melonds_hangpc_auto.txt", "a");
+    if (!cf) return;
+    fprintf(cf, "role=%d FCstuck=%u R15=%08X R14=%08X R13=%08X R12=%08X CPSR=%08X\n",
+        myRole, fcNow,
+        nds->ARM9.R[15], nds->ARM9.R[14], nds->ARM9.R[13], nds->ARM9.R[12],
+        nds->ARM9.CPSR);
+    fprintf(cf, "  regs R0-11:");
+    for (int ri = 0; ri < 12; ri++) fprintf(cf, " %08X", nds->ARM9.R[ri]);
+    fprintf(cf, "\n  banked SVC=%08X,%08X ABT=%08X,%08X IRQ=%08X,%08X\n",
+        nds->ARM9.R_SVC[0], nds->ARM9.R_SVC[1],
+        nds->ARM9.R_ABT[0], nds->ARM9.R_ABT[1],
+        nds->ARM9.R_IRQ[0], nds->ARM9.R_IRQ[1]);
+    // stack dump from the most plausible pre-crash SP
+    melonDS::u32 sp = nds->ARM9.R_ABT[0] ? nds->ARM9.R_ABT[0] : nds->ARM9.R_SVC[0];
+    if (!sp || (sp >> 24) != 0x02) sp = nds->ARM9.R_SVC[0];
+    if (sp && (sp >> 24) == 0x02)
+    {
+        fprintf(cf, "  stack@%08X:", sp);
+        for (int si = 0; si < 32; si++)
+            fprintf(cf, " %08X", apRd32(nds, sp + si*4));
+        fprintf(cf, "\n");
+    }
+    fclose(cf);
+    rom.hangDumps++;
+}
+
+// Runs once a frame, and also while paused or stopped, so that the link and the other players' data
+// stay current. nds is null when no game is running.
+void BridgePump(melonDS::NDS* nds)
+{
+    using namespace melonDS;
+    gBr.now = mpnet::nowMs();
+    gBr.blockSpeed = false;         // recomputed at the end of a full pump
+
+    mpnet::gNet.pollRequest();      // Host/Join/Leave from the menus and the LAN lobby
+    mpnet::gNet.tick();
+
+    if (gBr.session != mpnet::gNet.session)
+    {
+        gBr.session = mpnet::gNet.session;
+        gBr.link = BridgeSt::Link();
+        gBr.rom.battleShared = false;
+    }
+
+    if (mpnet::gNet.mode == 0)
+    {
+        // the session ended: tell the game once, so nobody stays behind in its world
+        if (gBr.toldGame && nds && BridgeFindRom(nds))
+        {
+            apWr8(nds, gBr.rom.ctl + 7, 0);
+            apWr8(nds, gBr.rom.ctl + 9, 0);
+        }
+        gBr.toldGame = false;
+        gBr.rom.inGame = false;
+        return;
+    }
+
+    // A peer link just came up, or someone asked: clear the send caches so party/pkt are resent.
+    if (mpnet::gNet.freshPeer)
+    {
+        mpnet::gNet.freshPeer = false;
+        gBr.link.lastParty.clear();
+        gBr.link.lastPkt.clear();
+    }
+
+    int myRole = mpnet::gNet.myRole();
+    if (!nds || !BridgeFindRom(nds))
+    {
+        gBr.rom = BridgeSt::Rom();
+        BridgeReceive(nullptr, myRole);
+        return;
+    }
+    BridgeSt::Rom& rom = gBr.rom;
+
+    apWr8(nds, rom.ctl + 6, ++gBr.beat);   // fork heartbeat
+    gBr.toldGame = true;
+
+    u8 wanted = apRd8(nds, rom.ctl + 4);
+    bool inGame = (wanted && rom.blkSize != 0 && rom.blkSize <= 512
+        && rom.partySize != 0 && rom.partySize <= 2048
+        && rom.pktSize != 0 && rom.pktSize <= 2048);
 
     // No early return when not in game: frames must still be drained and applied.
     if (!inGame)
     {
-        apWr8(nds, gBr.ctl + 7, 0);
-        apWr8(nds, gBr.ctl + 9, 0);
+        apWr8(nds, rom.ctl + 7, 0);
+        apWr8(nds, rom.ctl + 9, 0);
     }
+    // Our mailboxes start out empty, and the others only send party/pkt when they change.
+    else if (!rom.inGame) mpnet::gNet.askResend();
+    rom.inGame = inGame;
 
-    int myRole = mpnet::gNet.myRole();
-    apWr8(nds, gBr.ctl + 8, (u8)myRole);
+    apWr8(nds, rom.ctl + 8, (u8)myRole);
 
-    if (inGame && mpnet::gNet.anyUp())
-    {
-        u8 buf[2100];
-
-        // bundle: [1][role][blkSize u16][block][ow 48] — every frame
-        buf[0] = 1; buf[1] = (u8)myRole;
-        buf[2] = (u8)(gBr.blkSize & 0xFF); buf[3] = (u8)(gBr.blkSize >> 8);
-        memcpy(buf + 4, apPtr(nds, gBr.exportBlk), gBr.blkSize);
-        memcpy(buf + 4 + gBr.blkSize, apPtr(nds, gBr.owExp), 48);
-        mpnet::gNet.sendAll(buf, 4 + gBr.blkSize + 48); gBr.dbgTx++;
-
-        // party: on content change
-        if (gBr.lastParty.size() != gBr.partySize
-            || memcmp(gBr.lastParty.data(), apPtr(nds, gBr.partyExp), gBr.partySize) != 0)
-        {
-            gBr.lastParty.assign(apPtr(nds, gBr.partyExp), apPtr(nds, gBr.partyExp) + gBr.partySize);
-            buf[0] = 2; buf[1] = (u8)myRole;
-            buf[2] = (u8)(gBr.partySize & 0xFF); buf[3] = (u8)(gBr.partySize >> 8);
-            memcpy(buf + 4, gBr.lastParty.data(), gBr.partySize);
-            mpnet::gNet.sendAll(buf, 4 + gBr.partySize);
-        }
-
-        // pkt channel: on content change
-        if (gBr.lastPkt.size() != gBr.pktSize
-            || memcmp(gBr.lastPkt.data(), apPtr(nds, gBr.pktExp), gBr.pktSize) != 0)
-        {
-            gBr.lastPkt.assign(apPtr(nds, gBr.pktExp), apPtr(nds, gBr.pktExp) + gBr.pktSize);
-            buf[0] = 3; buf[1] = (u8)myRole;
-            buf[2] = (u8)(gBr.pktSize & 0xFF); buf[3] = (u8)(gBr.pktSize >> 8);
-            memcpy(buf + 4, gBr.lastPkt.data(), gBr.pktSize);
-            mpnet::gNet.sendAll(buf, 4 + gBr.pktSize); gBr.dbgPktTx++;
-        }
-    }
-
-    // receive: apply peers' mailboxes (per peer link; host relays)
-    {
-        u8 rx[2100];
-        u32 n;
-        static melonDS::u8 sGameEver[9] = {0};   // ever game-active latch (strictness)
-        for (int pi = 0; pi < 7; pi++)
-        while ((n = mpnet::gNet.recvFrame(pi, rx, sizeof(rx))) > 0)
-        {
-            gBr.dbgRx++;
-            // Take control frames out before the bundle path.
-            if (mpnet::gNet.handleCtlFrame(pi, rx, n, myRole)) continue;
-            if (n < 4) continue;
-            int tag = rx[0], r = rx[1];
-            u32 sz = (u32)(rx[2] | (rx[3] << 8));
-            if (r < 1 || r > 8 || r == myRole) continue;
-            if (!mpnet::gNet.roleAllowed(pi, r)) continue;
-            if (n < 4 + sz) continue;
-
-            // Host relay: forward each client's bundle to the other clients.
-            if (myRole == 1)
-                for (int pj = 0; pj < 7; pj++)
-                    if (pj != pi) mpnet::gNet.enqueue(pj, rx, n);
-
-            if (tag >= 1 && tag <= 3)
-            {
-                // Peer newly in game: resend our party/pkt.
-                bool wasFresh = gBr.roleSeenAt[r] != 0 && gBr.frame - gBr.roleSeenAt[r] <= 180;
-                if (!wasFresh)
-                {
-                    gBr.lastParty.clear();
-                    gBr.lastPkt.clear();
-                }
-                // game presence only: lobby idlers do not count
-                gBr.roleSeenAt[r] = gBr.frame;
-                sGameEver[r] = 1;   // latch: role has been game-active this session
-            }
-
-            // The pairwise import only takes the chosen partner (pairRole at OW export +0x18).
-            if (tag == 1 && sz == gBr.blkSize && n >= 4 + sz + 48)
-            {
-                // With 2+ game peers the pairwise import is strict: only the chosen partner, never "first come".
-                melonDS::u8 pairRole = apRd8(nds, gBr.owExp + 0x18);
-                // count peers that were ever in game, not recent traffic
-                int gamePeers = 0;
-                for (int gr = 1; gr <= 8; gr++)
-                    if (gr != myRole && sGameEver[gr]) gamePeers++;
-                bool strict = (gamePeers >= 2);
-                rx[4 + 0x12] = (melonDS::u8)r;   // stamp the sender's role into the block
-                if ((pairRole == 0 && !strict) || r == (int)pairRole)
-                    memcpy(apPtr(nds, gBr.importBlk), rx + 4, sz);
-                if (gBr.blkN) memcpy(apPtr(nds, gBr.blkN + (r-1)*sz), rx + 4, sz);
-                memcpy(apPtr(nds, gBr.owImp + (r-1)*48), rx + 4 + sz, 48);
-            }
-            else if (tag == 2 && sz == gBr.partySize)
-            {
-                melonDS::u8 pairRole = apRd8(nds, gBr.owExp + 0x18);
-                // count peers that were ever in game, not recent traffic
-                int gamePeers = 0;
-                for (int gr = 1; gr <= 8; gr++)
-                    if (gr != myRole && sGameEver[gr]) gamePeers++;
-                bool strict = (gamePeers >= 2);
-                if ((pairRole == 0 && !strict) || r == (int)pairRole)
-                    memcpy(apPtr(nds, gBr.partyImp), rx + 4, sz);
-                if (gBr.partyN) memcpy(apPtr(nds, gBr.partyN + (r-1)*sz), rx + 4, sz);
-            }
-            else if (tag == 3 && sz == gBr.pktSize)
-            {
-                memcpy(apPtr(nds, gBr.pktImp + (r-1)*sz), rx + 4, sz);
-                gBr.dbgPktRx++;
-            }
-        }
-    }
+    if (inGame && mpnet::gNet.anyUp()) BridgeSend(nds, myRole);
+    BridgeReceive(nds, myRole);
 
     // pairRole changed to a real role: replay that role's cached block and party. A change to 0 is ignored (it flaps).
-    if (gBr.owExp && gBr.importBlk)
+    if (rom.owExp && rom.importBlk)
     {
-        static melonDS::u8 sLastPairRole = 0xFF;
-        melonDS::u8 pr = apRd8(nds, gBr.owExp + 0x18);
-        if (pr != sLastPairRole)
+        u8 pr = apRd8(nds, rom.owExp + 0x18);
+        if (pr != rom.lastPairRole)
         {
-            sLastPairRole = pr;
+            rom.lastPairRole = pr;
             if (pr >= 1 && pr <= 8)
             {
-                if (gBr.blkN)
-                    memcpy(apPtr(nds, gBr.importBlk), apPtr(nds, gBr.blkN + (pr-1)*gBr.blkSize), gBr.blkSize);
-                if (gBr.partyN && gBr.partyImp)
-                    memcpy(apPtr(nds, gBr.partyImp), apPtr(nds, gBr.partyN + (pr-1)*gBr.partySize), gBr.partySize);
+                if (rom.blkN)
+                    memcpy(apPtr(nds, rom.importBlk), apPtr(nds, rom.blkN + (pr-1)*rom.blkSize), rom.blkSize);
+                if (rom.partyN && rom.partyImp)
+                    memcpy(apPtr(nds, rom.partyImp), apPtr(nds, rom.partyN + (pr-1)*rom.partySize), rom.partySize);
             }
         }
     }
-    if (gBr.exportBlk && gBr.importBlk)
+    if (rom.exportBlk && rom.importBlk)
     {
-        static melonDS::u8 sLastOwnInBattle = 0;
-        melonDS::u8 ib = apRd8(nds, gBr.exportBlk + 0x10);
-        if (!ib && sLastOwnInBattle)
-            apWr32(nds, gBr.importBlk, 0);   // battle over: purge partner-block ghost
-        sLastOwnInBattle = ib;
+        u8 ib = apRd8(nds, rom.exportBlk + 0x10);
+        if (!ib && rom.lastOwnInBattle)
+            apWr32(nds, rom.importBlk, 0);   // battle over: purge partner-block ghost
+        rom.lastOwnInBattle = ib;
     }
 
-    if ((gBr.frame % 120) == 0)
+    if (gBr.now - gBr.lastLogMs >= 2000)
     {
-        {
-            melonDS::u32 shim = apRd32(nds, gBr.disc + 16*4);
-            melonDS::u8 shimA = shim ? apRd8(nds, shim) : 0xFF;
-            melonDS::u32 commTask = shim ? apRd32(nds, shim + 12) : 0;
-            printf("[BR] f=%u role=%d wanted=%u tx=%u rx=%u pktTx=%u pktRx=%u shim=%u commTask=%08X%c",
-                gBr.frame, myRole, wanted, gBr.dbgTx, gBr.dbgRx,
-                gBr.dbgPktTx, gBr.dbgPktRx, shimA, commTask, 10);
-        }
+        gBr.lastLogMs = gBr.now;
+        u32 shim = apRd32(nds, rom.disc + 16*4);
+        u8 shimA = shim ? apRd8(nds, shim) : 0xFF;
+        u32 commTask = shim ? apRd32(nds, shim + 12) : 0;
+        printf("[BR] role=%d wanted=%u tx=%u rx=%u pktTx=%u pktRx=%u shim=%u commTask=%08X\n",
+            myRole, wanted, gBr.dbgTx, gBr.dbgRx,
+            gBr.dbgPktTx, gBr.dbgPktRx, shimA, commTask);
         fflush(stdout);
     }
 
-    // Crash catcher: overworld frame counter frozen during a session, so dump the ARM9 registers.
-    {
-        static melonDS::u32 ccLastFC = 0, ccChangedAt = 0;
-        static int ccDumped = 0;
-        melonDS::u32 fcNow = apRd32(nds, gBr.owExp + 0x0C);
-        if (fcNow != ccLastFC)
-        {
-            ccLastFC = fcNow;
-            ccChangedAt = gBr.frame;
-            ccDumped = 0;
-        }
-        else if (wanted && gBr.frame - ccChangedAt > 180 && ccDumped < 24)
-        {
-            FILE* cf = fopen("melonds_hangpc_auto.txt", "a");
-            if (cf)
-            {
-                fprintf(cf, "role=%d f=%u FCstuck=%u R15=%08X R14=%08X R13=%08X R12=%08X CPSR=%08X%c",
-                    myRole, gBr.frame, fcNow,
-                    nds->ARM9.R[15], nds->ARM9.R[14], nds->ARM9.R[13], nds->ARM9.R[12],
-                    nds->ARM9.CPSR, 10);
-                fprintf(cf, "  regs R0-11:");
-                for (int ri = 0; ri < 12; ri++) fprintf(cf, " %08X", nds->ARM9.R[ri]);
-                fprintf(cf, "%c  banked SVC=%08X,%08X ABT=%08X,%08X IRQ=%08X,%08X%c",
-                    10, nds->ARM9.R_SVC[0], nds->ARM9.R_SVC[1],
-                    nds->ARM9.R_ABT[0], nds->ARM9.R_ABT[1],
-                    nds->ARM9.R_IRQ[0], nds->ARM9.R_IRQ[1], 10);
-                // stack dump from the most plausible pre-crash SP
-                melonDS::u32 sp = nds->ARM9.R_ABT[0] ? nds->ARM9.R_ABT[0] : nds->ARM9.R_SVC[0];
-                if (!sp || (sp >> 24) != 0x02) sp = nds->ARM9.R_SVC[0];
-                if (sp && (sp >> 24) == 0x02)
-                {
-                    fprintf(cf, "  stack@%08X:", sp);
-                    for (int si = 0; si < 32; si++)
-                        fprintf(cf, " %08X", apRd32(nds, sp + si*4));
-                    fprintf(cf, "%c", 10);
-                }
-                fclose(cf);
-                ccDumped++;
-            }
-        }
-    }
+    BridgeHangLog(nds, myRole, wanted);
 
     // Status + peer mask, only while our session is active.
     if (inGame)
     {
         u8 mask = gBr.FreshPeerMask(myRole);
-        apWr8(nds, gBr.ctl + 9, mask);
-        apWr8(nds, gBr.ctl + 7, mask ? 2 : 1);
-        mpnet::gNet.beaconTick(gBr.frame, mask ? 2 : 1);
+        apWr8(nds, rom.ctl + 9, mask);
+        apWr8(nds, rom.ctl + 7, mask ? 2 : 1);
+        mpnet::gNet.beaconTick(gBr.now, mask ? 2 : 1);
 
         // Speed-up lock: the ROM only waits on a partner or publishes moveReady in a battle shared with another player.
-        u8 inBattle = apRd8(nds, gBr.exportBlk + 0x10);
-        if (!inBattle) gBr.battleShared = false;
-        else if (apRd8(nds, gBr.exportBlk + 0x1F)) gBr.battleShared = true;
-        u32 waitPtr = apRd32(nds, gBr.disc + 9*4);
+        // Once a battle proves shared the lock holds until it ends, even if the link hiccups.
+        u8 inBattle = apRd8(nds, rom.exportBlk + 0x10);
+        if (!inBattle) rom.battleShared = false;
+        else if (mask && apRd8(nds, rom.exportBlk + 0x1F)) rom.battleShared = true;
+        u32 waitPtr = apRd32(nds, rom.disc + 9*4);
         bool waiting = waitPtr >= 0x02000000 && waitPtr < 0x02400000 && apRd32(nds, waitPtr) != 0;
-        gBr.blockSpeed = mask && inBattle && (waiting || gBr.battleShared);
+        gBr.blockSpeed = inBattle && (rom.battleShared || (mask && waiting));
     }
-    else gBr.battleShared = false;
+    else rom.battleShared = false;
 }
 
 }
@@ -1486,36 +1725,37 @@ bool MpOnlineResolve(const char* server, int defPort, MpOnlineTarget* out)
     return true;
 }
 
-static void MpOnlinePost(int want, const MpOnlineTarget& t, const char* code, const char* name)
+static void MpOnlinePost(mpnet::UiWant want, const MpOnlineTarget& t, const char* code, const char* name)
 {
-    std::lock_guard<std::mutex> lk(mpnet::gUiMx);
+    using namespace mpnet;
+    std::lock_guard<std::mutex> lk(gUiMx);
     mpnet::gUiReq.want = want;
     memcpy(&mpnet::gUiReq.addr, t.addr, sizeof(mpnet::gUiReq.addr));
     mpnet::setStr(mpnet::gUiReq.disp, t.disp);
     mpnet::setStr(mpnet::gUiReq.name, name);
     mpnet::setStr(mpnet::gUiReq.code, code);
     mpnet::gUiStatus.pending = true;
-    mpnet::gUiStatus.mode = (want == 3) ? 0 : want;
+    mpnet::gUiStatus.mode = (want == WANT_HOST) ? 1 : (want == WANT_JOIN) ? 2 : 0;
     mpnet::setStr(mpnet::gUiStatus.server, t.disp);
-    mpnet::setStr(mpnet::gUiStatus.code, (want == 2) ? code : "");
+    mpnet::setStr(mpnet::gUiStatus.code, (want == WANT_JOIN) ? code : "");
     mpnet::setStr(mpnet::gUiStatus.text,
-        (want == 3) ? "" : "starting (waiting for emulation)");
+        (want == WANT_STOP) ? "" : "starting...");
 }
 
 void MpOnlineHost(const MpOnlineTarget& t, const char* name)
 {
-    MpOnlinePost(1, t, "", name);
+    MpOnlinePost(mpnet::WANT_HOST, t, "", name);
 }
 
 void MpOnlineJoin(const MpOnlineTarget& t, const char* code, const char* name)
 {
-    MpOnlinePost(2, t, code, name);
+    MpOnlinePost(mpnet::WANT_JOIN, t, code, name);
 }
 
 void MpOnlineStop()
 {
     MpOnlineTarget t;
-    MpOnlinePost(3, t, "", "");
+    MpOnlinePost(mpnet::WANT_STOP, t, "", "");
 }
 
 void MpOnlineGetStatus(MpOnlineStatus* out)
@@ -1527,11 +1767,54 @@ void MpOnlineGetStatus(MpOnlineStatus* out)
 
 bool MpSessionActive()
 {
-    std::lock_guard<std::mutex> lk(mpnet::gUiMx);
-    if (mpnet::gUiReq.want) return mpnet::gUiReq.want != 3;
-    return mpnet::gNet.mode != 0;
+    using namespace mpnet;
+    std::lock_guard<std::mutex> lk(gUiMx);
+    if (gUiReq.want == WANT_STOP) return false;
+    if (gUiReq.want != WANT_NONE && gUiReq.want != WANT_LAN_STOP) return true;
+    return gNet.mode != 0;
 }
 
+// The LAN lobby hands its session over the same way. The bridge used to read the LAN object itself,
+// from the emulation thread, while the Qt thread was still setting it up or already deleting it.
+static void MpLanPost(mpnet::UiWant want, melonDS::u32 hostAddress)
+{
+    using namespace mpnet;
+    std::lock_guard<std::mutex> lk(gUiMx);
+    // leaving the LAN lobby doesn't cancel an online game that was just started
+    if (want == WANT_LAN_STOP && (gUiReq.want == WANT_HOST || gUiReq.want == WANT_JOIN)) return;
+    gUiReq.want = want;
+    snprintf(gUiReq.ip, sizeof(gUiReq.ip), "%u.%u.%u.%u", hostAddress & 0xFF,
+        (hostAddress >> 8) & 0xFF, (hostAddress >> 16) & 0xFF, (hostAddress >> 24) & 0xFF);
+}
+
+void MpLanHost() { MpLanPost(mpnet::WANT_LAN_HOST, 0); }
+void MpLanJoin(unsigned hostAddress) { MpLanPost(mpnet::WANT_LAN_JOIN, hostAddress); }
+void MpLanStop() { MpLanPost(mpnet::WANT_LAN_STOP, 0); }
+
+void MpLanAllowFirewall(void* parentWindow) { mpnet::ensureFirewall(parentWindow); }
+
+
+void EmuThread::bridgeGameRestarted()
+{
+    // a quick reset can put the same table back before the bridge looks again
+    if (emuInstance->getInstanceID() == 0) gBr.ResetRom();
+}
+
+void EmuThread::serviceBridge()
+{
+    // one link per process: extra emulator windows don't take part
+    if (emuInstance->getInstanceID() != 0) return;
+
+    BridgePump(emuActive ? emuInstance->nds : nullptr);
+
+    for (const std::string& notice : mpnet::gNet.notices)
+    {
+        emuInstance->osdAddMessage(0, "%s", notice.c_str());
+        printf("[BR] shown: %s\n", notice.c_str());
+        fflush(stdout);
+    }
+    mpnet::gNet.notices.clear();
+}
 
 void EmuThread::run()
 {
@@ -1686,7 +1969,7 @@ void EmuThread::run()
             }
 
             // process input and hotkeys
-            BridgePump(emuInstance->nds);
+            serviceBridge();
 
             u32 keyMask = emuInstance->inputMask;
 
@@ -1847,7 +2130,7 @@ void EmuThread::run()
 
             bool enablefastforward = emuInstance->hotkeyDown(HK_FastForward) | emuInstance->fastForwardToggled;
             // Project PM: normal speed only while a battle is shared with another player
-            const bool mpSpeedLock = gBr.blockSpeed;
+            const bool mpSpeedLock = gBr.blockSpeed && emuInstance->getInstanceID() == 0;
             if (mpSpeedLock) enablefastforward = false;
             bool enableslowmo = emuInstance->hotkeyDown(HK_SlowMo) | emuInstance->slowmoToggled;
 
@@ -1953,7 +2236,12 @@ void EmuThread::run()
             snprintf(melontitle, sizeof(melontitle), "melonDS " MELONDS_VERSION);
             changeWindowTitle(melontitle);
 
-            SDL_Delay(75);
+            // the other players mustn't lose us just because the game is paused
+            for (int i = 0; i < 5; i++)
+            {
+                serviceBridge();
+                SDL_Delay(15);
+            }
 
             emuInstance->drawScreen();
         }
@@ -2058,6 +2346,7 @@ void EmuThread::handleMessages()
 
         case msg_EmuReset:
             emuInstance->reset();
+            bridgeGameRestarted();
 
             emuStatus = emuStatus_Running;
             emuPauseStack = emuPauseStackRunning;
@@ -2091,6 +2380,7 @@ void EmuThread::handleMessages()
 
             assert(emuInstance->nds != nullptr);
             emuInstance->nds->Start();
+            bridgeGameRestarted();
             msgResult = 1;
             break;
 
@@ -2101,6 +2391,7 @@ void EmuThread::handleMessages()
 
             assert(emuInstance->nds != nullptr);
             emuInstance->nds->Start();
+            bridgeGameRestarted();
             msgResult = 1;
             break;
 

@@ -173,6 +173,7 @@ private slots:
     void onOnlineStartClient();
     void onOnlineCustomRelay(bool checked);
     void updateOnlineStatus();
+    void onOnlineLeave();
     void onNPStartHost();
     void onNPStartClient();
     void onNPTest();
@@ -336,6 +337,8 @@ public:
     QAction* actLANStartClient;
     QAction* actOnlineStartHost;
     QAction* actOnlineStartClient;
+    QAction* actOnlineWindow;
+    QAction* actOnlineLeave;
     QAction* actOnlineCustomRelay;
     QAction* actNPStartHost;
     QAction* actNPStartClient;

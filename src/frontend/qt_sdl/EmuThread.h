@@ -165,6 +165,9 @@ signals:
 private:
     void handleMessages();
 
+    void serviceBridge();
+    void bridgeGameRestarted();
+
     void updateRenderer();
     void compileShaders();
 
