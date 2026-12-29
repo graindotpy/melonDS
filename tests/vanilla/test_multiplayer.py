@@ -52,6 +52,22 @@ class TwoPlayers(unittest.TestCase):
                 self.assertNotEqual((land[0], land[2]), (water[0], water[2]))
                 self.assertEqual(person(b, FRIEND), land)
 
+    def test_down_a_ledge(self):
+        for delay in (0, 3):
+            with self.subTest(delay=delay):
+                a, b = self.start(("MAP_HEADER_ROUTE_202", 169, 821), ("MAP_HEADER_ROUTE_202", 171, 820))
+                self.pair.delay = delay
+                self.pair.connect()
+                self.pair.run(120)
+                paths = [], []
+                for n in range(240):
+                    self.pair.frame("down" if n < 24 else 0)
+                    for path, who in zip(paths, (person(a, PLAYER), person(b, FRIEND))):
+                        if not path or path[-1] != who[1:4:2]:
+                            path.append(who[1:4:2])
+                self.assertEqual(paths[0], [(169, 821), (169, 822), (169, 823), (169, 824)])
+                self.assertEqual(paths[1], paths[0])
+
     def test_both_are_told_that_one_has_it_off(self):
         spot = ("MAP_HEADER_TWINLEAF_TOWN", 113, 888)
         a, b = self.start(spot, spot, {})
