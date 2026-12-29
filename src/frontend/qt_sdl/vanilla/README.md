@@ -43,7 +43,6 @@ An option can bring its own changes to the game, so that they are only there whe
 it is on: put them in a part with `VP_CALL_PART(n, ...)` and name the parts that
 the settings ask for in `Feature::Parts`. `guest/items.c` does this.
 
-## Rules for the code
 ## The quick menu
 
 Select opens it wherever the X menu would open, except while a road sign is being
@@ -67,6 +66,7 @@ player should know:
 - It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also
   in the Distortion World and the Safari Zone.
 
+## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
   places named in `GameWrites()`, with `Context::WriteGame`.
