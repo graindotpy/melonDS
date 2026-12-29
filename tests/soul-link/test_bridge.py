@@ -323,7 +323,7 @@ class OnlineWindow(SoulLinkTest):
 
     def test_controller_plays_the_game_next_to_it(self):
         _, guest = self.connect(self.PAD)
-        guest.cmd("action", self.WINDOW)
+        wait_for("the menu to follow", lambda: guest.cmd("action", self.WINDOW) == "ok")
         wait_for("the window", lambda: "Online Game" in guest.cmd("windows"))
 
         guest.cmd("activate", "Online Game")        # the player clicked it
