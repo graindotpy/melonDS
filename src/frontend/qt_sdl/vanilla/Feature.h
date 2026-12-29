@@ -24,6 +24,7 @@
 // explains how to add one. No Qt, sockets or files in here, so that a test can
 // run the same code without the emulator's window.
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,10 @@ public:
     virtual const char* Key() const = 0;        // and in melonDS.toml, such as "Vanilla.Multiplayer"
     virtual bool OnByDefault() const { return true; }
     virtual std::vector<Option> Options() const { return {}; }
+    // Which parts of its changes to the game are wanted with these settings: bit n
+    // is VP_PART(n), and changes without a part always come along. 0 if there is
+    // nothing to do at all: then the feature counts as off.
+    virtual u32 Parts(const std::function<int(const std::string& key)>& /*setting*/) const { return ~0u; }
     virtual const u8* Code() const = 0;         // VanillaBlobs::...
     virtual u32 CodeSize() const = 0;
     // Raise it whenever Send's messages change: players with different numbers don't

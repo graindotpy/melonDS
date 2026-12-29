@@ -1,0 +1,135 @@
+/*
+    Copyright 2016-2026 melonDS team
+
+    This file is part of melonDS.
+
+    melonDS is free software: you can redistribute it and/or modify it under
+    the terms of the GNU General Public License as published by the Free
+    Software Foundation, either version 3 of the License, or (at your option)
+    any later version.
+
+    melonDS is distributed in the hope that it will be useful, but WITHOUT ANY
+    WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+    FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with melonDS. If not, see http://www.gnu.org/licenses/.
+*/
+
+// Rare Candies that never run out, the level cap, evolutions without a trade and
+// reusable TMs. The game's half does all of it, see guest/items.c. This one passes
+// on the settings, says what the cap is, and compares them with the other players'.
+
+#include "Features.h"
+
+#include <map>
+#include "blobs/items.h"
+#include "guest/items.h"
+
+namespace Vanilla
+{
+
+namespace
+{
+
+const char* const kCandies = "Vanilla.InfiniteCandies";
+const char* const kLevelCap = "Vanilla.LevelCap";
+const char* const kTrades = "Vanilla.TradeEvolutions";
+const char* const kTMs = "Vanilla.ReusableTMs";
+
+class Items : public Feature
+{
+public:
+    int Id() const override { return VP_ID_ITEMS; }
+    const char* Label() const override { return "Candies, level cap, evolutions, TMs"; }
+    const char* Key() const override { return "Vanilla.Items"; }
+    const u8* Code() const override { return VanillaBlobs::items; }
+    u32 CodeSize() const override { return sizeof(VanillaBlobs::items); }
+
+    std::vector<Option> Options() const override
+    {
+        return {
+            { kCandies, "Infinite Rare Candies", {}, 1 },
+            { kLevelCap, "Level cap", { "Off", "Gyms", "Bosses" }, ITEMS_CAP_OFF },
+            { kTrades, "Trade evolutions without trading", {}, 1 },
+            { kTMs, "Reusable TMs", {}, 1 },
+        };
+    }
+
+    u32 Parts(const std::function<int(const std::string&)>& setting) const override
+    {
+        return (setting(kCandies) ? 1u << ITEMS_PART_CANDY : 0)
+            | (CapMode(setting(kLevelCap)) ? 1u << ITEMS_PART_CAP : 0)
+            | (setting(kTrades) ? 1u << ITEMS_PART_TRADE : 0)
+            | (setting(kTMs) ? 1u << ITEMS_PART_TM : 0);
+    }
+
+    void Reset(Context& c) override
+    {
+        ItemsBox box = {};
+        box.capMode = CapMode(c.Setting(kLevelCap));
+        c.WriteMailbox(box);
+        shownCap = 0;
+    }
+
+    void Frame(Context& c) override
+    {
+        if (!CapMode(c.Setting(kLevelCap))) return;
+        const u32 cap = c.ReadMailbox<ItemsBox>().cap;
+        if (!cap || cap == shownCap) return;
+        shownCap = cap;
+        // The game restarts after the Hall of Fame, so this outlives a reset. On
+        // a save that was already finished there is nothing to say.
+        const bool say = cap < 100 || hadCap;
+        hadCap = cap < 100;
+        if (say) c.Show((cap >= 100) ? "No level cap any more" : "Level cap: " + std::to_string(cap));
+    }
+
+    // Everyone keeps their own settings and their own cap, which follows their
+    // own badges. But a difference is most likely a mistake, so say it.
+    void PeerJoined(Context& c, int) override
+    {
+        const u8 mine[4] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
+            (u8)c.Setting(kTMs) };
+        c.Send(mine, sizeof(mine));
+    }
+
+    void Receive(Context& c, int role, const u8* data, u32 len) override
+    {
+        if (len < 4) return;
+        std::string text;
+        auto add = [&](const std::string& s) { text += (text.empty() ? "" : ". ") + s; };
+        auto onOff = [&](const char* name, bool mine, bool theirs)
+        {
+            if (mine != theirs) add(std::string(name) + (mine ? " off for the other player" : " only on for the other player"));
+        };
+        onOff("Infinite Rare Candies are", c.Setting(kCandies) != 0, data[0] != 0);
+        const int mine = CapMode(c.Setting(kLevelCap)), theirs = CapMode(data[1]);
+        if (mine != theirs)
+        {
+            const std::vector<std::string> names = Options()[1].choices;
+            add("Your level cap is set to " + names[mine] + ", the other player's to " + names[theirs]);
+        }
+        onOff("Trade evolutions without trading are", c.Setting(kTrades) != 0, data[2] != 0);
+        onOff("Reusable TMs are", c.Setting(kTMs) != 0, data[3] != 0);
+
+        // It comes again after every reset or lost message: say it once
+        std::string& told = toldAbout[role];
+        if (text == told) return;
+        told = text;
+        if (!text.empty()) c.Show(text);
+    }
+
+private:
+    static int CapMode(int setting) { return (setting > 0 && setting < ITEMS_CAP_CHOICES) ? setting : ITEMS_CAP_OFF; }
+
+    u32 shownCap = 0;
+    bool hadCap = false;
+    std::map<int, std::string> toldAbout;
+};
+
+}
+
+std::unique_ptr<Feature> MakeItems() { return std::make_unique<Items>(); }
+
+}

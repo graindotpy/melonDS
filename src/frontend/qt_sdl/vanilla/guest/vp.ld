@@ -5,6 +5,7 @@ SECTIONS
     . = VP_BASE;
     .code : {
         KEEP(*(.vpheader))
+        KEEP(*(.vpexports))
         *(.text .text.* .rodata .rodata.* .glue_7 .glue_7t .v4_bx .vfp11_veneer)
         . = ALIGN(4);
         vp_hooks = .;

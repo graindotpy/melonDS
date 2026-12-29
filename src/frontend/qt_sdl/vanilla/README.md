@@ -38,6 +38,10 @@ emulator uses.
 3. `<Name>.cpp` with the `Feature`, a line each in `Features.h` and `Features.cpp`,
    and the file in `../CMakeLists.txt`. `Multiplayer.cpp` is an example. The switch and options show up in the menu by themselves.
 
+An option can bring its own changes to the game, so that they are only there when
+it is on: put them in a part with `VP_CALL_PART(n, ...)` and name the parts that
+the settings ask for in `Feature::Parts`. `guest/items.c` does this.
+
 ## Rules
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
