@@ -132,6 +132,7 @@ struct Linked : Vanilla::Host
     void Show(const std::string& text) override { Shown.push_back(text); Log("[Vanilla] shown: " + text + "\n"); }
     void Log(const std::string& text) override { Logged.push_back(text); }
     std::string SavePath() override { return Path; }
+    std::string FilePath(const std::string& key) override { return Files[key]; }
 
     // A feature that isn't named is off. An option that isn't is what it is for a new player.
     int Get(const std::string& key, int def) const
@@ -162,6 +163,7 @@ struct Linked : Vanilla::Host
     std::vector<u8> Taken;          // the message link_message gave out last
     std::vector<std::string> Shown, Logged;
     std::string Path, Text;
+    std::map<std::string, std::string> Files;
 };
 
 Linked& Of(Console* con) { return *(Linked*)con->Linked.get(); }
@@ -224,6 +226,9 @@ API int link_blocks_savestates(Console* con) { return Of(con).Link.BlocksSavesta
 API u32 link_time(Console* con) { return Of(con).NowMs(); }
 // What the features get to know as the game's .sav. Empty unless set
 API void link_save_path(Console* con, const char* path) { Of(con).Path = path; }
+
+// The file that was picked for an option. Counts from the next reset
+API void link_file(Console* con, const char* key, const char* path) { Of(con).Files[key] = path; }
 
 // Whether there is a setting with that name
 API int link_known(Console* con, const char* key)

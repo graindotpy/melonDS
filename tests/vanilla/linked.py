@@ -34,7 +34,7 @@ def _declare(lib):
             ("link_frame", None, [p, u, i, i]), ("link_wait", None, [p, u]), ("link_state_loaded", None, [p]),
             ("link_state_fits", i, [p]),
             ("link_active", i, [p]), ("link_blocks_savestates", i, [p]), ("link_time", u, [p]),
-            ("link_save_path", None, [p, b]), ("link_known", i, [p, b]), ("link_session", None, [p, u, i]),
+            ("link_save_path", None, [p, b]), ("link_file", None, [p, b, b]), ("link_known", i, [p, b]), ("link_session", None, [p, u, i]),
             ("link_message", u, [p, out]), ("link_deliver", None, [p, i, b, u]), ("link_peers", u, [p, p, u]),
             ("link_shown", b, [p, u]), ("link_logged", b, [p, u]), ("link_changes", b, [p]),
             ("link_record_writes", None, [p, i]), ("link_refused_writes", u, [p]),
@@ -113,6 +113,10 @@ class LinkedPlatinum(Platinum):
     def save_path(self, path):
         """What the features are told is the game's .sav. "" (no file) until this"""
         self.lib.link_save_path(self.con, path.encode())
+
+    def pick_file(self, option, path):
+        """In the menu, for an option that is a file. Counts from the next restart"""
+        self.lib.link_file(self.con, option.encode(), str(path).encode())
 
     # ---- the other players: usually Pair does this ----
     def online(self, session, role):

@@ -45,6 +45,7 @@ struct Host
     virtual void Show(const std::string& text) = 0;
     virtual void Log(const std::string& text) = 0;
     virtual std::string SavePath() = 0;
+    virtual std::string FilePath(const std::string& /*key*/) { return {}; }     // of an Option that is a file
 };
 
 // One change to the game's own code or data
