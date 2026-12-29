@@ -41,6 +41,7 @@ using melonDS::u16;
 using melonDS::u32;
 
 class Link;
+struct TrackerView;
 
 struct Peer
 {
@@ -117,6 +118,7 @@ public:
     u32 NowMs() const;                          // real time, also while paused
     void Show(const std::string& text) const;   // a line on the player's screen
     void Log(const std::string& text) const;
+    void Track(const TrackerView& view) const;  // for the soul link window
     std::string SavePath() const;               // of the game's .sav, "" if none
     bool FeatureOn(int id) const;
 

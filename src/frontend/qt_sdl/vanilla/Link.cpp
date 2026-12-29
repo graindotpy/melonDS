@@ -767,6 +767,7 @@ bool Context::ReadGame(u32 offset, void* out, u32 len) const
 u32 Context::NowMs() const { return link.host.NowMs(); }
 void Context::Show(const std::string& text) const { link.host.Show(text); }
 void Context::Log(const std::string& text) const { link.host.Log(text); }
+void Context::Track(const TrackerView& view) const { link.host.Track(view); }
 std::string Context::SavePath() const { return link.host.SavePath(); }
 bool Context::FeatureOn(int id) const { return link.On(id); }
 

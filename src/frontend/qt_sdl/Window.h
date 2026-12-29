@@ -41,6 +41,7 @@
 
 
 class EmuInstance;
+class SoulLinkWindow;
 class EmuThread;
 class GameLibrary;
 class GameMenu;
@@ -272,10 +273,13 @@ private:
     // Online relay lobby: a modeless status window keeps the room code (the
     // thing the host has to share) visible for the whole session.
     void showOnlineStatus();
+    void showSoulLinkWindow(bool shown);
     QString onlineDefaultName();
     QString onlineRelayServer();
     void onlineSaveRelay(const QString& srv);
     QDialog* onlineStatusDlg = nullptr;
+    SoulLinkWindow* soulLinkWindow = nullptr;   // not a child of this window
+    QAction* actSoulLinkWindow = nullptr;
     QLabel* onlineStatusLabel = nullptr;
     QTimer* onlineStatusTimer = nullptr;
 

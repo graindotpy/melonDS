@@ -96,6 +96,24 @@ only changes after that. Keep a message under `kMaxMessage` bytes.
 - `multiplayer`: players see each other in the overworld
 - `rules`: the soul link rules, see [RULES.md](RULES.md)
 
+## The soul link tracker
+
+`SoulLinkWindow` shows both parties, every linked pair with the place it was met,
+IVs, and which pairs are split. It is part of the `rules` feature and only looks:
+nothing in the game or the save is written for it.
+
+- `Rules.cpp` makes a `TrackerView` (`Tracker.h`) out of what it knows anyway, and
+  gives it to `Host::Track` when something in it changes. `VanillaHost` keeps the
+  newest one for the window, which is on another thread.
+- `GameFiles` reads the names, the growth tables and the icons from the player's own
+  game. None of that is in the source.
+- The friend's levels, IVs and Pokemon without a partner come in messages of their own
+  ("SLD1" in `Rules.cpp`). A version from before the tracker ignores them, and the
+  tracker then shows the friend's linked Pokemon by name only. That's why they didn't
+  raise the `MessageVersion`: only one of the two has to update for the rules to go on.
+- It is as fresh as the rules' own look at the game: while a battle or a menu is open,
+  it shows what was there before.
+
 ## Following Pokemon
 
 The first Pokemon of the party that can fight walks behind its player, and the

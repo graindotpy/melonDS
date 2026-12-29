@@ -39,6 +39,9 @@ struct SavedPokemon
     bool dead = false;
     bool egg = false;
     std::string name;       // plain ASCII, at most 10 letters
+    // For the tracker only
+    u32 exp = 0, ivs = 0;   // as the game keeps them: HP, Attack, Defense, Speed, Sp. Atk, Sp. Def, 5 bits each
+    int form = 0;
 };
 
 // The two players' Pokemon with the same key are linked. 1 to 143 are areas:

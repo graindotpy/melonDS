@@ -361,6 +361,49 @@ class OnlineWindow(SoulLinkTest):
                  lambda: host.cmd("enabled", "Host Online Game...") == "1")
 
 
+class TrackerWindow(SoulLinkTest):
+    """The soul link tracker is a window of its own, that only looks."""
+    WINDOW, TITLE = "Soul link tracker", "Soul Link Tracker"
+    PAD, press = OnlineWindow.PAD, OnlineWindow.press
+    A, SELECT, START = 0, 2, 3
+
+    def test_controller_plays_the_game_next_to_it(self):
+        emu = self.start("Host", self.PAD)
+        self.assertEqual(emu.cmd("action", self.WINDOW), "ok")
+        emu.cmd("activate", self.TITLE)
+        wait_for("the focus", lambda: emu.cmd("active") == self.TITLE)
+        emu.cmd("pad", self.A, 1)
+        wait_for("the game to get the button", lambda: emu.cmd("gameinput") == "1")
+        emu.cmd("pad", self.A, 0)
+        self.press(emu, self.SELECT, self.START)
+        wait_for("the menu", lambda: emu.cmd("overlay") == "1")
+
+    def test_open_and_close(self):
+        emu = self.start("Host")
+        for shown in (True, False, True):
+            self.assertEqual(emu.cmd("action", self.WINDOW), "ok")
+            self.assertEqual(self.TITLE in emu.cmd("windows"), shown)
+        # its own X counts for the menu, too, and leaves the game alone
+        emu.cmd("closewindow", self.TITLE)
+        self.assertNotIn(self.TITLE, emu.cmd("windows"))
+        self.assertEqual(emu.cmd("running"), "1")
+        self.assertEqual(emu.cmd("action", self.WINDOW), "ok")
+        self.assertIn(self.TITLE, emu.cmd("windows"))
+
+    def test_it_goes_and_comes_back_with_the_emulator(self):
+        """Closing the game's window ends melonDS, and the tracker is back the next time"""
+        emu = self.start("Host")
+        emu.cmd("action", self.WINDOW)
+        emu.cmd("closegame")
+        wait_for("the end", lambda: emu.proc.poll() is not None)
+        self.assertEqual(emu.proc.returncode, 0)
+        with open(os.path.join(emu.dir, "config", "melonDS", "melonDS.toml")) as f:
+            config = f.read()
+        self.assertIn("TrackerOpen = true", config)
+        again = self.start("Host", config[config.index("[Instance0"):])
+        wait_for("the tracker", lambda: self.TITLE in again.cmd("windows"))
+
+
 class BadData(SoulLinkTest):
     """Someone else's data must never crash or confuse the emulator."""
 

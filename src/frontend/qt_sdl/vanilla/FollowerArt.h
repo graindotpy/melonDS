@@ -75,17 +75,19 @@ public:
     // The result stays valid until either file is opened again.
     const FollowerSprite* Get(int species, int form, bool female, bool shiny);
 
-private:
+    // ---- any archive in a game, also for others ----
     // A NARC inside the game. Members are offsets in the source and lengths.
     struct Archive
     {
         Source File;
         std::vector<std::pair<uint64_t, uint32_t>> Members;
     };
-
-    static Source OpenFile(const std::string& path);
+    // Set archive.File first. Null, or what went wrong
     static const char* OpenArchive(Archive& archive, const char* path);
-    static std::vector<uint8_t> ReadMember(const Archive& archive, size_t index);
+    static std::vector<uint8_t> ReadMember(const Archive& archive, size_t index);   // empty if it can't
+
+private:
+    static Source OpenFile(const std::string& path);
     bool Fail(Archive& archive, const std::string& text);
 
     FollowerSprite DecodeSheet(size_t member, bool shiny) const;

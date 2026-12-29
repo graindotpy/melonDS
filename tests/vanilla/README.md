@@ -68,6 +68,9 @@ class or a test, or run several at once:
 
     python3 -m unittest -v test_rules.Deaths
 
+`test_tracker.py` checks what the soul link window is given to show:
+`game.tracker()` is that, as in `vanilla/Tracker.h`.
+
 `test_multiplayer.py` lets two players see each other in the overworld, in about
 five minutes, or one if its classes run side by side. For a long search for leaks:
 

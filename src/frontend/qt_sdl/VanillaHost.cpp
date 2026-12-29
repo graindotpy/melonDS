@@ -109,6 +109,24 @@ void VanillaHost::Service(NDS* nds, u32 session, int myRole, std::function<void(
 {
     SendFunc = std::move(send);
     link.Service(nds, session, myRole);
+    // The rules can't say it themselves when their game is gone
+    if (Tracker.playing && (!nds || !link.On(VP_ID_RULES))) Track(Vanilla::TrackerView());
+}
+
+void VanillaHost::Track(const Vanilla::TrackerView& view)
+{
+    std::lock_guard<std::mutex> lock(TrackerLock);
+    Tracker = view;
+    TrackerNumber++;
+}
+
+bool VanillaHost::Tracked(u32& seen, Vanilla::TrackerView& view)
+{
+    std::lock_guard<std::mutex> lock(TrackerLock);
+    if (seen == TrackerNumber) return false;
+    seen = TrackerNumber;
+    view = Tracker;
+    return true;
 }
 
 u32 VanillaHost::NowMs() { return SDL_GetTicks(); }

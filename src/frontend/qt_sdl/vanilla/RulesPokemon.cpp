@@ -77,6 +77,9 @@ struct Mon
     }
     u32 Species() const { return Get16(Block(0)); }
     u32 OT() const { return Get32(Block(0) + 4); }
+    u32 Exp() const { return Get32(Block(0) + 8); }
+    u32 IVs() const { return Get32(Block(1) + 0x10) & 0x3FFFFFFF; }
+    int Form() const { return Block(1)[0x18] >> 3; }
     bool Egg() const { return Get32(Block(1) + 0x10) & (1 << 30); }
     bool Dead() const { return Get16(Block(1) + 0x1A) == RULES_DEAD; }
     u32 Game() const { return Block(2)[0x17]; }
@@ -170,6 +173,9 @@ bool ReadPokemon(const Context& c, u32 friendId, std::vector<SavedPokemon>& out,
         p.dead = mon.Dead();
         p.egg = mon.Egg();
         p.name = FromGameText(mon.Block(2), 10);
+        p.exp = mon.Exp();
+        p.ivs = mon.IVs();
+        p.form = mon.Form();
         out.push_back(std::move(p));
     }
     return true;

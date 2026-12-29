@@ -25,12 +25,13 @@
 #include <string>
 
 #include "vanilla/Link.h"
+#include "vanilla/Tracker.h"
 
 class EmuInstance;
 
 // Connects the features we add to the original Platinum (vanilla/) to the
 // emulator: settings, messages on screen, and the link to the friend. Apart
-// from the settings, everything here belongs on the emulation thread.
+// from the settings and Tracked, everything here belongs on the emulation thread.
 class VanillaHost : private Vanilla::Host
 {
 public:
@@ -51,6 +52,10 @@ public:
     void Service(melonDS::NDS* nds, melonDS::u32 session, int myRole,
         std::function<void(const melonDS::u8*, melonDS::u32)> send);
 
+    // ---- the soul link window, on its own thread ----
+    // The newest view, and its number in seen. False if that is the one seen already.
+    bool Tracked(melonDS::u32& seen, Vanilla::TrackerView& view);
+
     Vanilla::Link link;
 
 private:
@@ -61,12 +66,16 @@ private:
     void Show(const std::string& text) override;
     void Log(const std::string& text) override;
     std::string SavePath() override;
+    void Track(const Vanilla::TrackerView& view) override;
     int Get(const std::string& key, int def);
 
     EmuInstance& Instance;
     std::mutex Lock;
     std::map<std::string, Known> Settings;
     std::map<std::string, std::string> Files;
+    std::mutex TrackerLock;
+    Vanilla::TrackerView Tracker;
+    melonDS::u32 TrackerNumber = 1;
     std::function<void(const melonDS::u8*, melonDS::u32)> SendFunc;
 };
 
