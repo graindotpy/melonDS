@@ -1,12 +1,6 @@
 name: Soul link tests
 
 on:
-  push:
-    branches:
-      - soul-link
-  pull_request:
-    branches:
-      - soul-link
   workflow_dispatch:
 
 concurrency:
