@@ -107,8 +107,9 @@ bool ControllerNav::shouldNavigate() const
         return !(active->property(kSessionWindow).toBool() && window->getEmuInstance()->getEmuThread()->emuIsRunning());
     }
 
-    // a window that doesn't belong to any emulator window: the first one takes it
-    return !owner && window->getWindowID() == 0 && window->getEmuInstance()->getInstanceID() == 0;
+    // a window that doesn't belong to any emulator window: the first one takes it,
+    // unless it's the soul link window, which has nothing for a controller to do
+    return !owner && !active->property(kSessionWindow).toBool() && window->getWindowID() == 0 && window->getEmuInstance()->getInstanceID() == 0;
 }
 
 QWidget* ControllerNav::target() const

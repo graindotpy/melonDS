@@ -68,6 +68,7 @@
 #include "InterfaceSettingsDialog.h"
 #include "ROMInfoDialog.h"
 #include "RAMInfoDialog.h"
+#include "SoulLinkWindow.h"
 #include "TitleManagerDialog.h"
 #include "PowerManagement/PowerManagementDialog.h"
 
@@ -749,6 +750,12 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
 
     show();
 
+    if (hasMenu && windowCfg.GetBool("TrackerOpen"))
+    {
+        showSoulLinkWindow(true);
+        activateWindow();
+    }
+
     // A second melonDS process restores the same geometry: move it to the right after showing.
     {
         int slot = 0;
@@ -938,6 +945,13 @@ void MainWindow::closeEvent(QCloseEvent* event)
 
     dropOverlayInputHold();
     if (controllerNav) controllerNav->stop();
+
+    if (soulLinkWindow)
+    {
+        windowCfg.SetString("TrackerGeometry", soulLinkWindow->saveGeometry().toBase64().toStdString());
+        delete soulLinkWindow;      // it reads from emuInstance
+        soulLinkWindow = nullptr;
+    }
 
     QByteArray geom = saveGeometry();
     QByteArray enc = geom.toBase64(QByteArray::Base64Encoding);
@@ -2158,6 +2172,37 @@ void MainWindow::showOnlineStatus()
     onlineStatusDlg->raise();
 }
 
+// Where it was is remembered, and whether it was open: it may have a screen of its own
+void MainWindow::showSoulLinkWindow(bool shown)
+{
+    const auto remember = [this](bool open)
+    {
+        windowCfg.SetString("TrackerGeometry", soulLinkWindow->saveGeometry().toBase64().toStdString());
+        windowCfg.SetBool("TrackerOpen", open);
+        Config::Save();
+    };
+    if (!shown)
+    {
+        if (soulLinkWindow) soulLinkWindow->close();
+        return;
+    }
+    if (!soulLinkWindow)
+    {
+        soulLinkWindow = new SoulLinkWindow(emuInstance);
+        const std::string geometry = windowCfg.GetString("TrackerGeometry");
+        if (!geometry.empty()) soulLinkWindow->restoreGeometry(QByteArray::fromBase64(QByteArray::fromStdString(geometry)));
+        connect(soulLinkWindow, &SoulLinkWindow::closed, this, [this, remember]()
+        {
+            remember(false);
+            if (actSoulLinkWindow) actSoulLinkWindow->setChecked(false);
+        });
+    }
+    soulLinkWindow->show();
+    soulLinkWindow->raise();
+    remember(true);
+    if (actSoulLinkWindow) actSoulLinkWindow->setChecked(true);
+}
+
 void MainWindow::onOnlineLeave()
 {
     MpOnlineStatus st;
@@ -2996,6 +3041,11 @@ void MainWindow::addVanillaMenu(QMenu* menu)
     VanillaHost& vanilla = emuInstance->getVanilla();
     if (vanilla.link.Features().empty()) return;
 
+    actSoulLinkWindow = menu->addAction("Soul link tracker");
+    actSoulLinkWindow->setMenuRole(QAction::NoRole);
+    actSoulLinkWindow->setCheckable(true);
+    connect(actSoulLinkWindow, &QAction::triggered, this, &MainWindow::showSoulLinkWindow);
+
     QMenu* submenu = menu->addMenu("Platinum features");
     auto set = [this](const std::string& key, int value)
     {
@@ -3249,7 +3299,8 @@ void MainWindow::onMenuHotkey()
     {
         // (or at our online game window or LAN lobby, next to the game)
         QWidget* other = QApplication::activeWindow();
-        if (!other || other->parentWidget() != this || !other->property(kSessionWindow).toBool()) return;
+        if (!other || (other != soulLinkWindow
+            && (other->parentWidget() != this || !other->property(kSessionWindow).toBool()))) return;
         activateWindow();
     }
     if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;

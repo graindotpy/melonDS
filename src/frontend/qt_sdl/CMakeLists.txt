@@ -56,10 +56,13 @@ set(SOURCES_QT_SDL
     vanilla/Hms.cpp
     vanilla/Rules.cpp
     vanilla/RulesPokemon.cpp
+    vanilla/Tracker.cpp
+    vanilla/GameFiles.cpp
     vanilla/Followers.cpp
     vanilla/FollowerArt.cpp
     vanilla/Menu.cpp
     VanillaHost.cpp
+    SoulLinkWindow.cpp
     CameraManager.cpp
     AboutDialog.cpp
     AboutDialog.h

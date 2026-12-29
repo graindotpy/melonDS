@@ -30,7 +30,9 @@
 #include <map>
 
 #include "Features.h"
+#include "GameFiles.h"
 #include "RulesPokemon.h"
+#include "Tracker.h"
 #include "blobs/rules.h"
 
 namespace Vanilla
@@ -83,6 +85,33 @@ struct State
 };
 struct KeyName { u8 key; char name[10]; };
 
+// And for the soul link window: the party, and whatever else has a key. In parts,
+// if there are many. The rules themselves don't need any of it, and versions from
+// before the window ignore it, so this alone is no reason for another MessageVersion:
+// a player who has the new version can go on with a friend who doesn't yet.
+constexpr u32 kDetailsMagic = 0x31444C53;   // "SLD1"
+struct DetailsHead { u32 magic; u8 part, parts, count, unused; };
+enum { kEgg = 1, kDead = 2, kShiny = 4, kSeveral = 8 };
+struct Detail
+{
+    u32 ivs;                        // like SavedPokemon
+    u16 species;
+    u8 key;
+    melonDS::s8 box;
+    u8 level, form, flags, unused;
+    char name[12];                  // padded with 0
+};
+static_assert(sizeof(DetailsHead) == 8 && sizeof(Detail) == 24, "the same on every computer");
+constexpr size_t kDetailsInPart = (kMaxMessage - sizeof(DetailsHead)) / sizeof(Detail);
+
+// What came from the other player, as far as it is plain text
+std::string Plain(const char* text, size_t max)
+{
+    std::string name;
+    for (size_t i = 0; i < max && text[i] >= ' ' && text[i] <= '~'; i++) name += text[i];
+    return name;
+}
+
 // Of all but heard: that changes with every answer
 u32 Hash(const u8* data, size_t len)
 {
@@ -126,16 +155,24 @@ public:
     void Reset(Context& c) override
     {
         const auto keep = std::move(areaNames);
+        const auto keepFiles = std::move(files);
         *this = Rules();
         areaNames = keep;       // the game's own, always the same
+        files = keepFiles ? keepFiles : std::make_shared<GameFiles>();
+        files->Open(c);
+        c.Track(TrackerView());
         // 0, unless we come in the middle of a game
         box = c.Mailbox();
         seq = c.Read32(At(offsetof(RulesBox, orders)));
         events = c.Read32(At(offsetof(RulesBox, events)));
         asked = c.Read32(At(offsetof(RulesBox, asked)));
     }
-    void PeerJoined(Context&, int role) override { others.erase(role); resend = true; compared = false; }
-    void PeerLeft(Context&, int role) override { others.erase(role); compared = false; }
+    void PeerJoined(Context&, int role) override
+    {
+        PeerGone(role);
+        resend = resendDetails = true;
+    }
+    void PeerLeft(Context&, int role) override { PeerGone(role); }
     void Receive(Context& c, int role, const u8* data, u32 len) override;
     void Frame(Context& c) override;
 
@@ -173,6 +210,13 @@ private:
     std::string NameOf(u32 pid, u32 species) const;
     bool PartnerDied(const SavedPokemon& p) const;
     void Reopen(Context& c, const State* theirs, Relation relation);
+    // for the soul link window
+    void PeerGone(int role) { others.erase(role); details.erase(role); compared = false; trackDue = true; }
+    void SendDetails(Context& c);
+    void ReceiveDetails(Context& c, int role, const u8* data, u32 len);
+    void Track(Context& c);
+    TrackedPokemon Tracked(Context& c, const Detail& d);
+    std::string PlaceOf(int key) const;
 
     u32 box = 0;                // RulesBox
     u32 save = RULES_SAVE_UNKNOWN;
@@ -219,6 +263,20 @@ private:
     std::deque<Line> lines;
     u32 nextShow = 0;
     std::map<int, std::string> areaNames;
+
+    // ---- the soul link window ----
+    std::shared_ptr<GameFiles> files;
+    struct Details { std::vector<Detail> list; int next = 0; bool complete = false; };
+    std::map<int, Details> details;     // by role, while the parts come in
+    std::vector<Detail> ownDetails, detailsSent;
+    bool resendDetails = true;
+    Relation relationNow = Relation::None;
+    bool crowd = false;
+    Friend last = {};                   // that we were linked with, for when they're away
+    Details lastDetails;
+    bool hasLast = false;
+    bool trackDue = true;
+    TrackerView view;
 };
 
 void Rules::Frame(Context& c)
@@ -254,8 +312,10 @@ void Rules::Frame(Context& c)
         {
             const u8 flags = now - lastFree > kBusyMs ? kBusy : 0;
             own.flags = (own.flags & ~kBusy) | flags;
+            SendDetails(c);     // first, so that they have it when they look at the state
             SendState(c);
             Compare(c, looked);
+            if (looked || trackDue) Track(c);
         }
         AreaNames(c);
     }
@@ -308,6 +368,23 @@ bool Rules::Look(Context& c)
     }
     mons = std::move(now);
     own = s;
+    ownDetails.clear();
+    for (const SavedPokemon& p : mons)
+    {
+        if (p.box >= 0 && !p.key) continue;
+        Detail d = {};
+        d.ivs = p.ivs;
+        d.species = (u16)p.species;
+        d.key = (u8)p.key;
+        d.box = (melonDS::s8)p.box;
+        d.level = p.egg ? 0 : (u8)files->Level(p.species, p.exp);
+        d.form = (u8)p.form;
+        const u32 mix = p.pid ^ p.otid;
+        d.flags = (p.egg ? kEgg : 0) | (p.dead ? kDead : 0) | (((mix >> 16) ^ (mix & 0xFFFF)) < 8 ? kShiny : 0)
+            | (p.key && Has(several.data(), p.key) ? kSeveral : 0);
+        memcpy(d.name, p.name.data(), std::min(p.name.size(), sizeof(d.name)));
+        ownDetails.push_back(d);
+    }
     known = true;
 
     const bool dead = any && !living;
@@ -343,12 +420,35 @@ void Rules::SendState(Context& c)
         sent = std::move(out);
         sentAt = c.NowMs();
         resend = false;
+        if (missed) resendDetails = true;       // then they may have missed those, too
     }
+}
+
+void Rules::SendDetails(Context& c)
+{
+    const auto same = [](const Detail& a, const Detail& b) { return !memcmp(&a, &b, sizeof(a)); };
+    if (!c.Linked() || (!resendDetails && ownDetails.size() == detailsSent.size()
+        && std::equal(ownDetails.begin(), ownDetails.end(), detailsSent.begin(), same))) return;
+    const size_t parts = std::max<size_t>(1, (ownDetails.size() + kDetailsInPart - 1) / kDetailsInPart);
+    for (size_t part = 0; part < parts; part++)
+    {
+        const size_t first = part * kDetailsInPart, count = std::min(kDetailsInPart, ownDetails.size() - first);
+        const DetailsHead head = {kDetailsMagic, (u8)part, (u8)parts, (u8)count, 0};
+        std::vector<u8> out(sizeof(head) + count * sizeof(Detail));
+        memcpy(out.data(), &head, sizeof(head));
+        if (count) memcpy(out.data() + sizeof(head), &ownDetails[first], count * sizeof(Detail));
+        if (!c.Send(out.data(), (u32)out.size())) return;
+    }
+    detailsSent = ownDetails;
+    resendDetails = false;
 }
 
 void Rules::Receive(Context& c, int role, const u8* data, u32 len)
 {
-    Friend f;
+    u32 magic = 0;
+    if (len >= sizeof(magic)) memcpy(&magic, data, sizeof(magic));
+    if (magic == kDetailsMagic) { ReceiveDetails(c, role, data, len); return; }
+    Friend f = {};
     if (len < sizeof(State)) return;
     memcpy(&f.state, data, sizeof(State));
     if (f.state.magic != kMagic || len != sizeof(State) + f.state.names * sizeof(KeyName))
@@ -360,16 +460,36 @@ void Rules::Receive(Context& c, int role, const u8* data, u32 len)
     {
         KeyName n;
         memcpy(&n, data + sizeof(State) + i * sizeof(n), sizeof(n));
-        std::string name;
-        for (char ch : n.name)
-        {
-            if (ch < ' ' || ch > '~') break;
-            name += ch;
-        }
-        if (n.key < kKeyCount) f.names[n.key] = name;
+        if (n.key < kKeyCount) f.names[n.key] = Plain(n.name, sizeof(n.name));
     }
     f.hash = Hash(data, len);
     others[role] = std::move(f);
+    trackDue = true;
+}
+
+void Rules::ReceiveDetails(Context& c, int role, const u8* data, u32 len)
+{
+    DetailsHead head;
+    if (len < sizeof(head)) return;
+    memcpy(&head, data, sizeof(head));
+    Details& d = details[role];
+    if (len != sizeof(head) + head.count * sizeof(Detail) || head.part >= head.parts || (head.part && head.part != d.next))
+    {
+        // One of its parts is missing. They send it all again once that is noticed
+        c.Log("rules: ignored details from player " + std::to_string(role));
+        d.next = 0;
+        return;
+    }
+    if (!head.part) d.list.clear();
+    for (u32 i = 0; i < head.count; i++)
+    {
+        Detail one;
+        memcpy(&one, data + sizeof(head) + i * sizeof(one), sizeof(one));
+        if (one.key < kKeyCount && one.species <= 493 && one.box >= -1 && one.box < 18) d.list.push_back(one);
+    }
+    d.next = head.part + 1;
+    d.complete = d.next == head.parts;
+    trackDue = true;
 }
 
 // ---- both of us ----
@@ -413,6 +533,10 @@ void Rules::Compare(Context& c, bool looked)
         SayOnce(c, "Soul link: the rules are for two players, so they wait until only two are here.");
     else if (it != others.end())
         relation = RelationTo(c, it->second.state);
+
+    if (relation != relationNow || crowd != (peers.size() > 1)) trackDue = true;
+    relationNow = relation;
+    crowd = peers.size() > 1;
 
     // The rules start in a save only with a friend that it can be linked with
     const u32 here = relation != Relation::None;
@@ -691,6 +815,121 @@ void Rules::WarnSplit(Context& c, const Friend& theirs)
     }
     for (int key : tell) splitTold[key] = now;
     Say(c, text);
+}
+
+// ---- the soul link window ----
+
+std::string Rules::PlaceOf(int key) const
+{
+    const auto area = [this](int n)
+    {
+        const std::string name = files->Area(n);
+        return name.empty() ? "Area " + std::to_string(n) : name;
+    };
+    switch (key)
+    {
+    case kKeyStarter: return "Starter, " + area(16);
+    case kKeyEevee: return "Gift, " + area(10);
+    case kKeyPorygon: return "Gift, " + area(12);
+    case kKeyRiolu: return "Riley's egg";
+    case kKeyTogepi: return "Cynthia's egg";
+    case kKeyAbra: return "Trade for Abra";
+    case kKeyChatot: return "Trade for Chatot";
+    case kKeyHaunter: return "Trade for Haunter";
+    case kKeyMagikarp: return "Trade for Magikarp";
+    }
+    return area(key);
+}
+
+TrackedPokemon Rules::Tracked(Context& c, const Detail& d)
+{
+    TrackedPokemon p;
+    p.key = d.key;
+    p.box = d.box;
+    p.species = d.species;
+    p.form = d.form;
+    p.level = d.level;
+    p.egg = d.flags & kEgg;
+    p.dead = d.flags & kDead;
+    p.shiny = d.flags & kShiny;
+    p.several = d.flags & kSeveral;
+    static constexpr int order[6] = {0, 1, 2, 4, 5, 3};     // the game has Speed in the middle
+    for (int i = 0; i < 6; i++) p.ivs[i] = d.ivs >> (order[i] * 5) & 31;
+    p.name = Plain(d.name, sizeof(d.name));
+    p.speciesName = files->Species(d.species);
+    p.icon = files->Picture(c, d.species, d.form, p.egg);
+    return p;
+}
+
+void Rules::Track(Context& c)
+{
+    trackDue = false;
+    TrackerView v;
+    v.playing = true;
+
+    const auto here = !crowd && others.size() == 1 ? others.begin() : others.end();
+    const Friend* them = nullptr;
+    const Details* known = nullptr;
+    if (crowd) v.other = FriendState::Crowd;
+    else if (here != others.end() && relationNow == Relation::None) v.other = FriendState::Stranger;
+    else if (here != others.end())
+    {
+        v.other = relationNow == Relation::Linked ? FriendState::Linked : FriendState::Waiting;
+        them = &here->second;
+        const auto it = details.find(here->first);
+        if (it != details.end() && it->second.complete) known = &it->second;
+        if (relationNow == Relation::Linked)
+        {
+            last = *them;
+            lastDetails = known ? *known : Details();
+            hasLast = true;
+        }
+    }
+    else if (hasLast && last.state.trainer == own.friend_)      // not after loading another save
+    {
+        v.other = FriendState::Away;
+        them = &last;
+        if (lastDetails.complete) known = &lastDetails;
+    }
+
+    TrackedPlayer us, other;
+    const auto fill = [](TrackedPlayer& player, const State& s)
+    {
+        player.failed.resize(kKeyCount);
+        player.died.resize(kKeyCount);
+        player.lost.resize(kKeyCount);
+        for (int key = 1; key < kKeyCount; key++)
+        {
+            player.failed[key] = s.Failed(key);
+            player.died[key] = Has(s.dead.data(), key);
+        }
+    };
+    fill(us, own);
+    for (const Detail& d : ownDetails) us.mons.push_back(Tracked(c, d));
+    fill(other, them ? them->state : State());
+    // What the save knows of them
+    for (int area = 1; area < RULES_AREAS; area++)
+        other.lost[area] = Has(own.lost, area) && !(them && them->state.Lives(area));
+    v.otherDetails = !them || known;
+    if (known)
+        for (const Detail& d : known->list) other.mons.push_back(Tracked(c, d));
+    else if (them)
+    {
+        for (const auto& [key, name] : them->names)
+        {
+            TrackedPokemon p;
+            p.key = key;
+            p.name = name;
+            p.details = false;
+            p.box = Has(them->state.party.data(), key) ? -1 : 0;
+            p.dead = !them->state.Lives(key);
+            other.mons.push_back(std::move(p));
+        }
+    }
+    Arrange(v, us, other, [this](int key) { return PlaceOf(key); });
+    if (v == view) return;
+    view = v;
+    c.Track(view);
 }
 
 // ---- what the player sees ----

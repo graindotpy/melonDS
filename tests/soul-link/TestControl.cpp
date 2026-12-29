@@ -182,6 +182,30 @@ static QString runCommand(const QStringList& a)
         }
         return "ERR no such window";
     }
+    if (cmd == "grab" && a.size() >= 3)
+    {
+        // a picture of one of our windows: the file, then the title
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible() && w->windowTitle() == a.mid(2).join(' ')) return w->grab().save(a[1]) ? "ok" : "ERR not saved";
+        return "ERR no such window";
+    }
+    if (cmd == "closewindow" && a.size() >= 2)
+    {
+        for (QWidget* w : QApplication::topLevelWidgets())
+        {
+            if (!w->isVisible() || w->windowTitle() != a.mid(1).join(' ')) continue;
+            w->close();
+            return "ok";
+        }
+        return "ERR no such window";
+    }
+    if (cmd == "closegame")     // the X of the emulator's own window
+    {
+        // our own thread still waits for commands, which would keep the program from ending
+        QObject::connect(qApp, &QCoreApplication::aboutToQuit, []() { _Exit(0); });
+        QMetaObject::invokeMethod(win, "close", Qt::QueuedConnection);
+        return "ok";
+    }
     if (cmd == "active")
         return QApplication::activeWindow() ? QApplication::activeWindow()->windowTitle() : "";
     if (cmd == "windows")

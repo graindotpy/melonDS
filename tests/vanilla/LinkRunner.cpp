@@ -37,6 +37,7 @@
 #include "Link.h"
 #include "NDSCart.h"
 #include "RTC.h"
+#include "Tracker.h"
 
 using namespace melonDS;
 
@@ -133,6 +134,7 @@ struct Linked : Vanilla::Host
     void Log(const std::string& text) override { Logged.push_back(text); }
     std::string SavePath() override { return Path; }
     std::string FilePath(const std::string& key) override { return Files[key]; }
+    void Track(const Vanilla::TrackerView& view) override { Tracked = view; Tracks++; }
 
     // A feature that isn't named is off. An option that isn't is what it is for a new player.
     int Get(const std::string& key, int def) const
@@ -163,6 +165,8 @@ struct Linked : Vanilla::Host
     std::vector<u8> Taken;          // the message link_message gave out last
     std::vector<std::string> Shown, Logged;
     std::string Path, Text;
+    Vanilla::TrackerView Tracked;
+    u32 Tracks = 0;
     std::map<std::string, std::string> Files;
 };
 
@@ -291,6 +295,41 @@ API const char* link_shown(Console* con, u32 n) { return n < Of(con).Shown.size(
 API const char* link_logged(Console* con, u32 n) { return n < Of(con).Logged.size() ? Of(con).Logged[n].c_str() : nullptr; }
 
 API const char* link_changes(Console* con) { return (Of(con).Text = Of(con).Link.ChangesAsText()).c_str(); }
+
+// What the soul link window would show, as JSON, and how often it got something new
+API const char* link_tracker(Console* con)
+{
+    const Vanilla::TrackerView& view = Of(con).Tracked;
+    const auto quoted = [](const std::string& s)
+    {
+        std::string out = "\"";
+        for (char ch : s) { if (ch == '"' || ch == '\\') out += '\\'; out += ch; }
+        return out + "\"";
+    };
+    const auto number = [](const char* name, int n) { return "\"" + std::string(name) + "\":" + std::to_string(n) + ","; };
+    const auto mon = [&](bool has, const Vanilla::TrackedPokemon& p) -> std::string
+    {
+        if (!has) return "null";
+        std::string ivs;
+        for (int iv : p.ivs) ivs += (ivs.empty() ? "" : ",") + std::to_string(iv);
+        return "{" + number("key", p.key) + number("box", p.box) + number("species", p.species) + number("form", p.form)
+            + number("level", p.level) + number("egg", p.egg) + number("dead", p.dead) + number("shiny", p.shiny)
+            + number("several", p.several) + number("details", p.details) + number("icon", p.icon ? (int)p.icon->size() : 0)
+            + "\"ivs\":[" + ivs + "],\"name\":" + quoted(p.name) + ",\"species_name\":" + quoted(p.speciesName) + "}";
+    };
+    const auto pairs = [&](const std::vector<Vanilla::TrackedPair>& list)
+    {
+        std::string out;
+        for (const Vanilla::TrackedPair& p : list)
+            out += (out.empty() ? "{" : ",{") + number("key", p.key) + number("state", (int)p.state)
+                + number("mine_missing", (int)p.mineMissing) + number("theirs_missing", (int)p.theirsMissing)
+                + "\"place\":" + quoted(p.place) + ",\"mine\":" + mon(p.hasMine, p.mine) + ",\"theirs\":" + mon(p.hasTheirs, p.theirs) + "}";
+        return "[" + out + "]";
+    };
+    return (Of(con).Text = "{" + number("playing", view.playing) + number("other", (int)view.other)
+        + number("other_details", view.otherDetails) + number("updates", (int)Of(con).Tracks)
+        + "\"party\":" + pairs(view.party) + ",\"pairs\":" + pairs(view.pairs) + "}").c_str();
+}
 
 // Starts over with an empty list, or stops
 API void link_record_writes(Console* con, int on) { Of(con).Link.RecordWrites(on != 0); }
