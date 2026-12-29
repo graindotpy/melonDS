@@ -221,7 +221,6 @@ class TwoConsoles(unittest.TestCase):
         self.pair.run(60)
         self.assertEqual((heard(self.a), heard(self.b)), (22, 11))
 
-    @unittest.expectedFailure       # Link.cpp doesn't do this yet. Remove this line once it does
     def test_one_leaves_and_comes_back_at_once(self):
         # Sooner than the other one notices
         self.meet()
@@ -234,7 +233,6 @@ class TwoConsoles(unittest.TestCase):
         self.pair.run(300)
         self.assertEqual((heard(self.a), heard(self.b)), (22, 11))
 
-    @unittest.expectedFailure       # Link.cpp doesn't do this yet. Remove this line once it does
     def test_one_hears_nothing_for_a_while(self):
         self.meet()
         say(self.a, 11)

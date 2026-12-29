@@ -26,7 +26,8 @@
 #define VP_ITEMS_SIZE       0x4000
 #define VP_FOLLOWERS_BASE   0x023C5000
 #define VP_FOLLOWERS_SIZE   0x18000
-// 0x023DD000 to 0x023E0000 is spare
+#define VP_HMS_BASE         0x023DD000
+#define VP_HMS_SIZE         0x3000
 #define VP_FREE_START       0x023B1000
 #define VP_FREE_END         0x023E0000
 
@@ -37,6 +38,7 @@ enum
     VP_ID_RULES = 2,
     VP_ID_ITEMS = 3,
     VP_ID_FOLLOWERS = 4,
+    VP_ID_HMS = 5,
     VP_ID_COUNT
 };
 

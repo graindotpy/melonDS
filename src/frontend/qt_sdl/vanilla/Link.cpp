@@ -43,6 +43,7 @@ constexpr u32 kSecureStart = 0x4000, kSecureEnd = 0x4800;   // dumps have it enc
 constexpr u32 kArm9Start = 0x02000000;
 // The start-up code checks a checksum over the ROM up to here
 constexpr u32 kFirstHook = 0x02004000;
+constexpr u8 kNothing[64] = {};
 
 u16 Get16(const u8* p) { return (u16)(p[0] | (p[1] << 8)); }
 u32 Get32(const u8* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((u32)p[3] << 24); }
@@ -173,7 +174,11 @@ Link::Link(Host& host, std::vector<std::unique_ptr<Feature>> list) : host(host),
     const u8 version[2] = { kProtocol, VP_ABI };
     build = Fnv(2166136261u, version, 2);
     build = Fnv(build, VanillaBlobs::core, sizeof(VanillaBlobs::core));
-    for (const auto& f : features) build = Fnv(build, f->Code(), f->CodeSize());
+    for (const auto& f : features)
+    {
+        const u8 messages[2] = { (u8)f->Id(), (u8)f->MessageVersion() };
+        build = Fnv(Fnv(build, f->Code(), f->CodeSize()), messages, 2);
+    }
 }
 
 Link::~Link() = default;
@@ -187,6 +192,7 @@ Link::Block Link::BlockOf(int id)
     case VP_ID_RULES:       return { VP_RULES_BASE, VP_RULES_SIZE };
     case VP_ID_ITEMS:       return { VP_ITEMS_BASE, VP_ITEMS_SIZE };
     case VP_ID_FOLLOWERS:   return { VP_FOLLOWERS_BASE, VP_FOLLOWERS_SIZE };
+    case VP_ID_HMS:         return { VP_HMS_BASE, VP_HMS_SIZE };
     }
     return {};
 }
@@ -392,6 +398,24 @@ bool Link::PatchMemory(NDS& nds)
     return changed;
 }
 
+bool Link::Fits(const NDS& nds) const
+{
+    if (!isGame) return true;
+    // Before the game itself was loaded there's nothing of ours to go wrong
+    bool plain = true, same = true;
+    for (const Change& h : hooks)
+    {
+        if (h.overlay != VP_STATIC) continue;
+        const u8* now = &nds.MainRAM[h.address & nds.MainRAMMask];
+        const bool isBefore = !memcmp(now, h.before.data(), h.before.size());
+        plain = plain && isBefore;
+        same = same && ((enabled & (1u << h.feature)) ? !memcmp(now, h.after.data(), h.after.size()) : isBefore);
+    }
+    if (!active) return plain || !memcmp(&nds.MainRAM[kFirstHook & nds.MainRAMMask], kNothing, sizeof(kNothing));
+    if (!same) return !plain && !memcmp(&nds.MainRAM[kFirstHook & nds.MainRAMMask], kNothing, sizeof(kNothing));
+    return CodeInPlace(nds) && *(const u32*)&nds.MainRAM[(VP_CORE_SHARED + offsetof(VpCoreShared, enabled)) & nds.MainRAMMask] == enabled;
+}
+
 void Link::StateLoaded(NDS& nds)
 {
     if (!isGame) return;
@@ -498,9 +522,9 @@ void Link::SendTagged(int id, const void* data, u32 len)
 void Link::Hello()
 {
     if (!session || !myRole) return;
-    u8 data[16] = { kProtocol, (u8)(running ? 1 : 0) };
+    u8 data[16] = { kProtocol, (u8)((running ? 1 : 0) | (gameOpen ? 2 : 0)) };
     Put16(data + 2, sendSeq);
-    Put32(data + 4, running ? enabled.load() : 0);
+    Put32(data + 4, gameOpen ? enabled.load() : 0);
     Put32(data + 8, build);
     Put32(data + 12, epoch);
     SendTagged(0, data, sizeof(data));
@@ -539,9 +563,9 @@ void Link::Compare(int role)
 {
     const RemotePeer& peer = peers[role];
     std::string text;
-    if (!running || !peer.inGame) return;
+    if (!running || !peer.original) return;
     if (peer.build != build)
-        text = "The other player has a different melonDS version, so you can't see each other. Use the same one";
+        text = "The other player has a different melonDS version, so nothing is shared. Use the same one";
     else for (const auto& f : features)
         if ((peer.features ^ enabled) & (1u << f->Id()))
         {
@@ -558,7 +582,8 @@ void Link::HelloFrom(NDS* nds, int role, const u8* data, u32 len)
     if (len < 16) return;
     RemotePeer now;
     now.role = role;
-    now.inGame = data[1] != 0;
+    now.inGame = (data[1] & 1) != 0;
+    now.original = (data[1] & 2) != 0;
     now.nextSeq = Get16(data + 2);
     now.features = Get32(data + 4);
     // a newer version may mean something else by all this
@@ -568,7 +593,7 @@ void Link::HelloFrom(NDS* nds, int role, const u8* data, u32 len)
 
     const auto it = peers.find(role);
     const bool known = it != peers.end();
-    if (known && it->second.epoch == now.epoch && it->second.inGame == now.inGame
+    if (known && it->second.epoch == now.epoch && it->second.inGame == now.inGame && it->second.original == now.original
         && it->second.features == now.features && it->second.build == now.build)
     {
         it->second.seenMs = now.seenMs;
@@ -582,8 +607,14 @@ void Link::HelloFrom(NDS* nds, int role, const u8* data, u32 len)
         return;
     }
 
-    if (known && !now.inGame) Left(nds, role);
+    // Someone new may have been here before without us noticing that they lost
+    // us, and then wouldn't know to send everything again
+    if (!known) epoch++;
+    const RemotePeer old = known ? it->second : RemotePeer();
     peers[role] = now;
+    if (nds)
+        for (const auto& f : features)
+            if (Usable(old, f->Id()) && !Usable(now, f->Id())) { Context c(*this, f->Id(), nds); f->PeerLeft(c, role); }
     Compare(role);
     // They drop what comes from someone they haven't heard of, so introduce us first
     Hello();
@@ -611,6 +642,7 @@ void Link::Receive(NDS* nds, int role, const u8* data, u32 len)
 void Link::Service(NDS* nds, u32 newSession, int newRole)
 {
     if (!nds || !active) { if (running) { running = false; helloDue = true; } }
+    if (gameOpen != (nds && isGame)) { gameOpen = nds && isGame; helloDue = true; }
     NDS* game = running ? nds : nullptr;
 
     if (newSession != session || newRole != myRole)

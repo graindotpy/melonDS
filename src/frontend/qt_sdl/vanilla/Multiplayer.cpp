@@ -85,6 +85,9 @@ public:
         memcpy(&m, data, sizeof(m));
         if (m.steps > MP_STEPS || len != sizeof(m) + m.steps * sizeof(MpStep)) return;
 
+        // The game checks these too, before it uses them
+        if (m.state.space > MP_MARSH || m.state.dir > 3) return;
+
         Other& o = others[role];
         o.state = m.state;
         o.here = true;

@@ -5,7 +5,7 @@
 #define shared ((volatile VpCoreShared*)VP_CORE_SHARED)
 
 static const uint32_t bases[VP_ID_COUNT] = { VP_CORE_BASE, VP_MULTIPLAYER_BASE, VP_RULES_BASE,
-    VP_ITEMS_BASE, VP_FOLLOWERS_BASE };
+    VP_ITEMS_BASE, VP_FOLLOWERS_BASE, VP_HMS_BASE };
 
 static const VpHeader* feature(int id)
 {

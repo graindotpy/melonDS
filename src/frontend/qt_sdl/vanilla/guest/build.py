@@ -17,7 +17,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 OUT = HERE.parent / "blobs"
-FEATURES = ["core", "multiplayer", "rules", "items", "followers"]
+FEATURES = ["core", "multiplayer", "rules", "items", "followers", "hms"]
 CFLAGS = ("-mcpu=arm946e-s -mthumb -mthumb-interwork -Os -std=gnu11 -ffreestanding -nostdlib "
           "-fno-builtin -fno-common -fomit-frame-pointer -Wall -Wextra -Werror").split()
 

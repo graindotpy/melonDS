@@ -39,6 +39,8 @@ enum { STATUS = 0, LOCAL_ID = 2, GRAPHICS = 4, FACING = 10, X_PREV = 22, Y_PREV 
 
 #define NEAR 14             // tiles: a little more than the screen shows
 #define FAR 18
+#define TEXTURE_ROOM 0x4000 // the most that one player's picture can need, and some to spare
+#define TEXTURE_PAUSE 8     // frames between two of them, as they load a bit later
 #define START_DELAY 3       // frames, so that uneven delivery doesn't make them stop and go
 #define SETTLE 12           // frames of standing in the wrong place before they're moved
 
@@ -54,7 +56,7 @@ typedef struct
 
 static MpBox box VP_SECTION(".vpshared");
 static Ghost ghosts[MP_PLAYERS];
-static uint32_t sinceField;
+static uint32_t sinceField, texturePause;
 static struct { int16_t x, z, map; uint8_t action, step, valid; } last;
 
 static int isSurf(int graphics) { return graphics == 178 || graphics == 179; }
@@ -113,7 +115,9 @@ static void report(const uint32_t* field)
 
     // A movement is normally seen just before its first step
     started = (st & ST_ACTION) && !(st & ST_ACTION_DONE) && isMove(action)
-        && (!last.valid || action != last.action || step < last.step || x != last.x || z != last.z || map != last.map);
+        && (!last.valid || action != last.action || step < last.step
+            // the same again, seen late both times. After step 0 the position changes in any case
+            || (step == last.step && (x != last.x || z != last.z || map != last.map)));
     if (started)
     {
         MpStep* m = &box.own.steps[box.own.stepCount % MP_STEPS];
@@ -160,21 +164,36 @@ static void removeGhost(Ghost* g)
     g->mount = 0;
 }
 
+// Never take the last texture memory: the map's own people need it. The game
+// itself doesn't check, and would show them black.
+static int roomForGraphics(void)
+{
+    typedef uint32_t (*Alloc)(uint32_t size, int compressed, uint32_t option);
+    typedef int (*Free)(uint32_t);
+    uint32_t key;
+    if (texturePause) return 0;
+    key = (*(Alloc*)0x02100DEC)(TEXTURE_ROOM, 0, 0);    // NNS_GfdDefaultFuncAllocTexVram
+    if (!key) return 0;
+    (*(Free*)0x02100DF0)(key);                          // NNS_GfdDefaultFuncFreeTexVram
+    texturePause = TEXTURE_PAUSE;
+    return 1;
+}
+
 static void spawn(Ghost* g, int n, void* man, const MpState* s)
 {
     const uint32_t* list = man;
     MapObj* o;
     const int graphics = isPlayerGraphics(s->graphics) ? s->graphics : 0;
 
-    if ((int)list[2] + 6 > (int)list[1]) return;        // leave room for the map's own people
-    o = AddMapObject(man, s->x, s->z, s->dir, graphics, 0, 1);
+    if ((int)list[2] + 6 > (int)list[1] || !roomForGraphics()) return;  // leave room for the map's own people
+    o = AddMapObject(man, s->x, s->z, s->dir & 3, graphics, 0, 1);
     if (!o) return;
     o[LOCAL_ID] = (uint32_t)localId(n);
     o[STATUS] = (o[STATUS] | ST_PERSISTENT | ST_13) & ~(ST_LOCK_DIR | ST_PAUSE_ANIM);
     SetSolid(o, 0);
     SetIgnored(o, 1);
     SetDynamicHeight(o, 1);
-    SetPosDir(o, s->x, s->y, s->z, s->dir);
+    SetPosDir(o, s->x, s->y, s->z, s->dir & 3);
     SetOnBridge(o, (s->flags & MP_BRIDGE) != 0);
     g->obj = o;
     g->man = man;
@@ -197,6 +216,7 @@ static int wear(Ghost* g, int graphics)
 {
     if (graphics == g->graphics || !isPlayerGraphics(graphics)) return 1;
     if (isSurf(graphics) != isSurf(g->graphics)) { removeGhost(g); return 0; }
+    if (!roomForGraphics()) return 1;       // stay as they are
     g->obj[ANIM] = 0;
     SetGraphics(g->obj, graphics, 0, 0);
     g->graphics = (uint16_t)graphics;
@@ -216,12 +236,12 @@ static void follow(Ghost* g, const MpPlayer* p)
     while (g->done != p->stepCount)
     {
         const MpStep* m = &p->steps[g->done % MP_STEPS];
-        if (!samePlace(m->map, m->space) || !canMove(m->graphics)) { g->done++; continue; }
+        if (!samePlace(m->map, m->space) || !canMove(m->graphics) || !isMove(m->action)) { g->done++; continue; }
         if (g->wait) { g->wait--; return; }
         if (!wear(g, m->graphics)) return;
         if ((int)o[X] != m->x || (int)o[Z] != m->z) SetPosDir(o, m->x, m->y, m->z, (int)o[FACING]);
         o[STATUS] &= ~(ST_LOCK_DIR | ST_PAUSE_ANIM | ST_HIDE);
-        SetAction(o, m->action);
+        if (canMove(g->graphics)) SetAction(o, m->action);
         g->done++;
         g->wrong = 0;
         return;
@@ -239,12 +259,12 @@ static void follow(Ghost* g, const MpPlayer* p)
     {
         // on their way, so the next step should be here any moment
         if (g->wrong++ < SETTLE) return;
-        SetPosDir(o, s->x, s->y, s->z, s->dir);
+        SetPosDir(o, s->x, s->y, s->z, s->dir & 3);
     }
     g->wrong = 0;
     g->wait = START_DELAY;
     if (!canMove(g->graphics)) { if (g->graphics == 188 || g->graphics == 189) o[ANIM] = s->anim & 3; }
-    else if (o[FACING] != s->dir) SetAction(o, s->dir & 3);
+    else if (o[FACING] != (s->dir & 3u)) SetAction(o, s->dir & 3);
 }
 
 static void field(void* fieldSystem)
@@ -255,6 +275,7 @@ static void field(void* fieldSystem)
     int n, ok;
 
     sinceField = 0;
+    if (texturePause) texturePause--;
     if (!man || !fs[15] || !fs[7]) return;
     report(fs);
 

@@ -45,6 +45,7 @@ struct Peer
 {
     int role = 0;           // 1 is the host, 2 to 8 the others
     bool inGame = false;    // has the original Platinum running
+    bool original = false;  // has it open, maybe without any feature or not started yet
     u32 features = 0;       // bit n: feature n is on over there
     u32 build = 0;          // differs if their code isn't the same as ours
     u32 seenMs = 0;
@@ -132,6 +133,9 @@ public:
     virtual std::vector<Option> Options() const { return {}; }
     virtual const u8* Code() const = 0;         // VanillaBlobs::...
     virtual u32 CodeSize() const = 0;
+    // Raise it whenever Send's messages change: players with different numbers don't
+    // talk. A change to the code inside the game is noticed without it.
+    virtual u32 MessageVersion() const { return 1; }
     virtual std::vector<GameWrite> GameWrites() const { return {}; }
     // While this feature is on, going back with a savestate would be cheating or break the link
     virtual bool BlocksSavestates(const Link&) const { return false; }

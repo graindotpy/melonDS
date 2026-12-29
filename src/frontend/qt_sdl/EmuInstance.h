@@ -332,6 +332,7 @@ private:
 public:
     std::unique_ptr<SaveManager> ndsSave;
     std::unique_ptr<VanillaHost> vanilla;
+    void prepareVanilla();
     std::unique_ptr<SaveManager> gbaSave;
     std::unique_ptr<SaveManager> firmwareSave;
 
