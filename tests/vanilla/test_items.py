@@ -9,7 +9,7 @@ import struct
 import unittest
 
 from linked import LinkedPlatinum, Pair
-from platinum import GUEST, Platinum, enum, ready_to_travel
+from platinum import GUEST, Platinum, enum, new_game, ready_to_travel
 
 OFF, GYMS, BOSSES = 0, 1, 2
 MON = 236                       # bytes of a Pokemon in the party
@@ -347,6 +347,24 @@ class Vanilla(unittest.TestCase):
                           for m in mons], want)
         bag = original.call("SaveData_GetBag", original.call("SaveData_Ptr"))
         self.assertEqual(original.call("Bag_GetItemQuantity", bag, RARE_CANDY, 11), 1)
+
+
+class Savestates(unittest.TestCase):
+    def test_only_with_the_same_parts(self):
+        some, other = items(candies=1, tms=1), items(candies=1, cap=GYMS, tms=1)
+        states = []
+        for settings in (some, other, {}):
+            game = LinkedPlatinum(settings)
+            game.load(new_game())
+            game.run(5)
+            states.append(game.store())
+            self.assertTrue(game.fits(states[-1]))
+            game.close()
+        for own, settings in enumerate((some, other)):
+            game = LinkedPlatinum(settings)
+            game.run(5)
+            self.assertEqual([game.fits(s) for s in states], [n == own for n in range(3)])
+            game.close()
 
 
 class TwoPlayers(unittest.TestCase):

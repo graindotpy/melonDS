@@ -216,6 +216,7 @@ API void link_frame(Console* con, u32 keys, int x, int y)
 API void link_wait(Console* con, u32 ms) { Of(con).AddedMs += ms; Of(con).Service(*con->DS); }
 
 // After ds_load_state
+API int link_state_fits(Console* con) { return Of(con).Link.Fits(*con->DS); }
 API void link_state_loaded(Console* con) { Of(con).Link.StateLoaded(*con->DS); }
 
 API int link_active(Console* con) { return Of(con).Link.Active(); }

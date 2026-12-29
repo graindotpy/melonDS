@@ -32,6 +32,7 @@ def _declare(lib):
     for name, result, args in (
             ("link_open", p, [b, u, b, u, i, b]), ("link_restart", None, [p, b, u, b]),
             ("link_frame", None, [p, u, i, i]), ("link_wait", None, [p, u]), ("link_state_loaded", None, [p]),
+            ("link_state_fits", i, [p]),
             ("link_active", i, [p]), ("link_blocks_savestates", i, [p]), ("link_time", u, [p]),
             ("link_save_path", None, [p, b]), ("link_known", i, [p, b]), ("link_session", None, [p, u, i]),
             ("link_message", u, [p, out]), ("link_deliver", None, [p, i, b, u]), ("link_peers", u, [p, p, u]),
@@ -78,6 +79,11 @@ class LinkedPlatinum(Platinum):
             self.pair.frame(*((mine, (0, None)) if self is self.pair.a else ((0, None), mine)))
         else:
             super().frame(keys, touch)
+
+    def fits(self, state):
+        """Would the emulator take this savestate? The game goes on from it either way"""
+        super().load(state)
+        return bool(self.lib.link_state_fits(self.con))
 
     def load(self, state):
         """Also one that was made without features, or with others"""
