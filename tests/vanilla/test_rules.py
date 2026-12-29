@@ -12,7 +12,7 @@ DEAD = 0xD1ED
 ROUTE_201, ROUTE_202, ROUTE_203 = 16, 17, 18
 STARTER = (16, 24)                      # met there, and as a gift
 BIDOOF, STARLY, SHINX, TURTWIG, CHIMCHAR, MUNCHLAX, MAGIKARP = 399, 396, 403, 387, 390, 446, 129
-NINJASK, SHEDINJA = 291, 292
+NINJASK, SHEDINJA, BIBAREL, SNORLAX, KRICKETOT, BURMY = 291, 292, 400, 143, 401, 412
 YOUNGSTER = 2                           # Tristan, with a Lv 5 Burmy
 CHERYL = 608
 LABELS = {ROUTE_202: ("MAP_HEADER_ROUTE_202", 170, 830), ROUTE_203: ("MAP_HEADER_ROUTE_203", 210, 750)}
@@ -418,6 +418,107 @@ class Encounters(Rules):
         self.assertEqual(len(party(game)), 2)
         self.assertEqual(Record(game).failed, {ROUTE_202})
         game.close()
+
+
+class Dupes(Rules):
+    """A wild Pokemon that the player already has, or one of its family, isn't the encounter"""
+    HAVE = "you already have one of its family, so Route 202 is still open"
+
+    def open(self, *games):
+        for game in games:
+            record = Record(game)
+            self.assertEqual((record.used, record.failed, record.lost), (set(), set(), set()))
+
+    def beat(self, game, species, level=5):
+        fight(game, species, level)
+        for _ in range(4):
+            game.tap(*FIGHT, 4, 60)
+            game.tap(190, 50, 4, 200)           # Turtwig's Bite
+            game.press("b", 4, 60)
+        back_to_walking(game)
+
+    def test_the_area_stays_open(self):
+        have = {"mons": ((TURTWIG, 30, STARTER), (STARLY, 5, None), (BIDOOF, 5, None))}
+        self.link(have, {})
+        a, b = self.a, self.b
+        flee(a)
+        self.pair.run(200)
+        self.said(a, self.HAVE)
+        self.open(a, b)
+        self.beat(a, BIBAREL)                   # it evolves to this
+        self.beat(a, STARLY)
+        self.pair.run(200)
+        self.open(a, b)
+        fight(a, SHINX)                         # a new one, and no catch
+        run_away(a)
+        self.pair.run(200)
+        self.assertEqual((Record(a).failed, Record(b).lost), ({ROUTE_202}, {ROUTE_202}))
+        # used up now, whoever comes
+        refused(a)
+        self.assertEqual(len(party(a)), 3)
+
+    def test_the_friends_dont_count(self):
+        """a has one, b doesn't: for b it's the encounter"""
+        self.link({"mons": ((STARLY, 40, None), (BIDOOF, 5, None))}, {})
+        flee(self.b)
+        self.pair.run(200)
+        self.assertEqual((Record(self.b).failed, Record(self.a).lost), ({ROUTE_202}, {ROUTE_202}))
+
+    def test_one_that_the_friend_traded_over(self):
+        self.link()
+        a = self.a
+        agent(a)
+        give(a, BIBAREL, trainer=trainer_id(self.b))
+        flee(a)
+        self.assertEqual(Record(a).failed, {ROUTE_202})
+
+    def test_an_egg(self):
+        self.link({"mons": ((STARLY, 40, None), (BIDOOF, 5, None))})
+        a = self.a
+        agent(a)
+        spare = a.call("Heap_Alloc", 11, 4)
+        a.w32(spare, 1)
+        a.call("Pokemon_SetValue", a.call("Party_GetPokemonBySlotIndex", party_at(a), 1), 76, spare)
+        a.call("Heap_Free", spare)
+        flee(a)
+        self.assertEqual(Record(a).failed, {ROUTE_202})
+
+    def test_a_dead_one_in_the_pc(self):
+        """And its baby form, which the game puts before it"""
+        self.link({"mons": ((SNORLAX, 30, None), (STARLY, 40, None))})
+        a = self.a
+        lose_first(a)                           # the encounter: a Munchlax
+        self.pair.run(300)
+        self.assertEqual((find(a, SNORLAX).dead, find(a, SNORLAX).where), (True, 15))
+        self.open(a, self.b)
+        self.said(a, self.HAVE)
+
+    def test_caught_all_the_same(self):
+        self.link({"mons": ((STARLY, 40, None), (BIDOOF, 5, None))}, {})
+        a, b = self.a, self.b
+        catch(a, BIDOOF)
+        self.assertEqual((Record(a).used, Record(a).failed), ({ROUTE_202}, set()))
+        catch(b, SHINX)
+        self.pair.run(600)
+        self.said(a, "your BIDOOF and your friend's SHINX are linked now (Route 202)")
+        refused(a)
+
+    def test_two_at_once(self):
+        """Next to a partner. All that live there are dupes"""
+        have = (STARLY, BIDOOF, SHINX, KRICKETOT, BURMY)
+        self.link({"mons": tuple((species, 40, None) for species in have)})
+        a = self.a
+        in_the_grass(a, partner=CHERYL)
+        run_away(a)
+        self.said(a, self.HAVE)
+        self.open(a, self.b)
+
+    def test_switched_off(self):
+        self.link({"mons": ((STARLY, 40, None), (BIDOOF, 5, None)), "settings": dict(RULES, **{"Vanilla.RulesDupes": 0})})
+        flee(self.a)
+        self.pair.run(200)
+        self.assertEqual((Record(self.a).failed, Record(self.b).lost), ({ROUTE_202}, {ROUTE_202}))
+        self.assertNotIn(self.HAVE, " ".join(self.a.shown()))
 
 
 LINKED = {"mons": ((SHINX, 30, ROUTE_202), (STARLY, 30, None))}

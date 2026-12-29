@@ -72,7 +72,8 @@ enum    // a wild battle's meaning
     RULES_NO_BALLS = 1,     // doesn't count yet
     RULES_ENCOUNTER = 2,    // this is the one
     RULES_USED = 3,         // had it already: no balls
-    RULES_LOST = 4          // the friend's is lost: no balls, and it doesn't use up ours
+    RULES_LOST = 4,         // the friend's is lost: no balls, and it doesn't use up ours
+    RULES_DUPE = 5          // had one of its family already: only counts if it's caught
 };
 
 enum    // RulesEvent.type
@@ -129,6 +130,7 @@ typedef struct
     uint16_t name[RULES_NAME];      // in the game's characters, 0xFFFF ends it
     // written by the emulator's half
     uint32_t nameWanted;
+    uint32_t dupes;         // 1: with the dupes clause
     uint32_t friendHere;    // 1: with the rules on, and this save could be linked with theirs
     RulesOrders orders;
 } RulesBox;
