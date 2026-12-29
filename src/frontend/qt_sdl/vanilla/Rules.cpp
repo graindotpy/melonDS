@@ -54,6 +54,7 @@ constexpr u32 kNameMs = 3000;               // to wait for the name of an area
 constexpr size_t kMaxNamed = 3;             // pairs in one line
 
 constexpr const char* kWarnSplit = "Vanilla.RulesWarnSplit";
+constexpr const char* kDupes = "Vanilla.RulesDupes";
 constexpr const char* kNewFriend = "Vanilla.RulesNewFriend";
 
 using Keys = std::array<u8, RULES_KEY_BYTES>;     // a bit for each RulesKey
@@ -112,6 +113,7 @@ public:
     {
         return {
             {kWarnSplit, "Warn when a linked pair is split between party and PC", {}, 1},
+            {kDupes, "Dupes clause: a wild Pokemon you already have isn't your encounter", {}, 1},
             {kNewFriend, "Link this save with a different friend", {}, 0},
         };
     }
@@ -217,6 +219,8 @@ void Rules::Frame(Context& c)
         Say(c, "Soul link: the record in this save is damaged or from another version, so the rules are off.");
     }
     save = c.Read32(At(offsetof(RulesBox, save)));
+    const u32 dupes = c.Setting(kDupes) != 0;
+    if (c.Read32(At(offsetof(RulesBox, dupes))) != dupes) c.Write32(At(offsetof(RulesBox, dupes)), dupes);
     Events(c);
     if (ready == RULES_READY)
     {
@@ -627,6 +631,8 @@ void Rules::Event(Context& c, const RulesEvent& e)
     {
     case RULES_EV_BATTLE:
         if (e.value == RULES_ENCOUNTER) Say(c, "Soul link: this is your encounter for {area}.", e.area);
+        // Every time: the player has to know whether this is the one
+        if (e.value == RULES_DUPE) Say(c, "Soul link: you already have one of its family, so {area} is still open. If you catch it, it counts.", e.area);
         if (e.value != RULES_USED && e.value != RULES_LOST) break;
         // Once is enough: the game itself says it to those who try a ball
         if (std::find(toldArea.begin(), toldArea.end(), e.area) != toldArea.end()) break;

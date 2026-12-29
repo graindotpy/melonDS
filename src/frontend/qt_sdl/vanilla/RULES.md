@@ -17,6 +17,13 @@ and the boxes.
 - The first wild battle in an area (by the name on the map) is its encounter. No
   catch there, for whatever reason: the area is lost for both. After that the bag
   refuses balls there, without using one up, and Safari Balls miss.
+- The dupes clause: a wild Pokemon that the player already has isn't the encounter,
+  and neither is any other of its evolution family. Run from it or beat it, and the
+  area is still open for both. If it's caught all the same, it is the encounter. What
+  counts is that player's party and PC, with the dead ones, but not Eggs or what the
+  friend caught and traded over. When two come at once, one that is new is enough. A
+  setting switches the clause off. It's about each player's own encounters, so it works
+  even if the two have it set differently.
 - What both caught in the same area is linked. So are the starters, the Eevee, the
   Porygon, the Pokemon from Riley's and Cynthia's eggs, and those from the four
   trades inside the game. Eggs from the day care, fossils and event Pokemon aren't.
@@ -71,6 +78,9 @@ The 88 bytes are `Underground.padding` in pret/pokeplatinum. No code of the game
 names them. Only `Underground_Init` and the clearing of a whole save write there, both
 for a new game. They're inside the part that the save's checksum is about, so the game
 loads such a save, with or without our emulator, and keeps them when it saves.
+The dupes clause keeps nothing there: it looks at the party and the boxes when a
+battle starts. So a save goes back and forth between the versions with and without it.
+
 Anything there that isn't a sound record of ours is left alone, and the rules stay
 off for that save.
 

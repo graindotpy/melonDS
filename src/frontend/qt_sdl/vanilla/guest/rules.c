@@ -38,7 +38,13 @@ typedef struct { uint32_t words[34]; } BoxMon;  // and as it is in a box
 #define StringIn      ((void (*)(void* string, const uint16_t* text))VP_FN(0x02023D28))
 
 enum { SPECIES = 5, HELD_ITEM = 6, OT_ID = 7, IS_EGG = 76, MARK = 114, HP = 163, MAX_HP = 164 };
-enum { SHEDINJA = 292, CHATOT = 441, POCKET_BALLS = 2, HEAP_FIELD2 = 11, NARC_TEXT = 26, TEXT_LOCATIONS = 433 };
+// These are ARM code
+#define FS_InitFile   ((void (*)(void* file))0x020C7DA0)
+#define FS_OpenFile   ((int (*)(void* file, const char* path))0x020C8080)
+#define FS_ReadFile   ((int (*)(void* file, void* out, int size))0x020C81D4)
+#define FS_CloseFile  ((int (*)(void* file))0x020C80C8)
+
+enum { SPECIES_COUNT = 494, SHEDINJA = 292, CHATOT = 441, POCKET_BALLS = 2, HEAP_FIELD2 = 11, NARC_TEXT = 26, TEXT_LOCATIONS = 433 };
 enum { BOXES = 18, SLOTS = 30, FIRST_GRAVE = 14 };
 
 // FieldBattleDTO.battleType, whole or in parts
@@ -47,7 +53,7 @@ enum { WILD = 0, SAFARI = 0x20, ROAMER = 0x100, WILD_WITH_PARTNER = 0x4A,
 enum { CAUGHT = 4 };
 // Words of the game's structs
 enum { FS_PROCESSES = 0, FS_SAVE = 3, FS_TASK = 4, FS_LOCATION = 7, FS_HAS_MAP = 26, FS_MAP_KIND = 28 };
-enum { DTO_TYPE = 0, DTO_PARTY = 1, DTO_RESULT = 5, DTO_BAG = 66, DTO_AREA = 86 };
+enum { DTO_TYPE = 0, DTO_PARTY = 1, DTO_ENEMIES = 2, DTO_ENEMIES2 = 4, DTO_RESULT = 5, DTO_BAG = 66, DTO_AREA = 86 };
 
 #define FIELD_SYSTEM (*(uint32_t* volatile*)0x021C07DC)
 #define SAVE_DATA    (*(uint8_t* volatile*)0x021C0794)
@@ -144,6 +150,74 @@ static void arm(void* bag)
     changed();
 }
 
+// ---- the dupes clause ----
+
+// The game's own list of what every species hatches as, for its eggs. The same
+// for a whole family, such as Pichu for Raichu
+static uint16_t family[SPECIES_COUNT] __attribute__((aligned(32)));
+
+static uint32_t familyOf(uint32_t species)
+{
+    if (species == 0 || species >= SPECIES_COUNT) return 0;
+    if (!family[1])
+    {
+        uint32_t file[32];      // more than an FSFile
+        FS_InitFile(file);
+        if (FS_OpenFile(file, "poketool/personal/pms.narc"))
+        {
+            FS_ReadFile(file, family, sizeof(family));
+            FS_CloseFile(file);
+        }
+    }
+    return family[species] ? family[species] : species;
+}
+
+// Whether this player caught, hatched or got one before, alive or dead. What
+// the friend caught and traded over isn't ours.
+static int hasFamily(uint8_t* save, uint32_t wanted)
+{
+    void* party = SaveParty(save);
+    void* boxes = SaveBoxes(save);
+    const uint32_t other = (kept()->flags & RULES_BOUND) ? kept()->friend_ : 0;
+    uint32_t b, s;
+    int i;
+    if (!wanted) return 0;
+    for (i = PartyCount(party) - 1; i >= 0; i--)
+    {
+        Mon* mon = PartyMon(party, i);
+        if (familyOf(GetValue(mon, SPECIES, 0)) == wanted && !GetValue(mon, IS_EGG, 0)
+            && (!other || GetValue(mon, OT_ID, 0) != other)) return 1;
+    }
+    for (b = 0; b < BOXES; b++) for (s = 0; s < SLOTS; s++)
+    {
+        BoxMon* mon = MonInBox(boxes, b, s);
+        if (familyOf(GetBoxValue(mon, SPECIES, 0)) == wanted && !GetBoxValue(mon, IS_EGG, 0)
+            && (!other || GetBoxValue(mon, OT_ID, 0) != other)) return 1;
+    }
+    return 0;
+}
+
+// Two come at once next to a partner. One that is new is enough for an encounter
+static int isDupe(const uint32_t* dto)
+{
+    static const uint8_t sides[2] = { DTO_ENEMIES, DTO_ENEMIES2 };
+    int i, k, any = 0;
+    if (!box.dupes) return 0;
+    for (k = 0; k < 2; k++)
+    {
+        void* party = (void*)dto[sides[k]];
+        if (!isMain(party)) continue;
+        for (i = PartyCount(party) - 1; i >= 0; i--)
+        {
+            const uint32_t species = GetValue(PartyMon(party, i), SPECIES, 0);
+            if (!species) continue;
+            if (!hasFamily(SAVE_DATA, familyOf(species))) return 0;
+            any = 1;
+        }
+    }
+    return any;
+}
+
 // ---- battles ----
 
 static int countsAsEncounter(uint32_t type)
@@ -167,7 +241,8 @@ static void battleStarts(const uint32_t* dto)
     if (!battle.counts) battle.meaning = RULES_NO_BALLS;
     else if (has(kept()->used, battle.area)) battle.meaning = RULES_USED;
     else if (has(kept()->lost, battle.area)) battle.meaning = RULES_LOST;
-    else if (type == SAFARI || HasItems((void*)dto[DTO_BAG], POCKET_BALLS)) battle.meaning = RULES_ENCOUNTER;
+    else if (type == SAFARI || HasItems((void*)dto[DTO_BAG], POCKET_BALLS))
+        battle.meaning = isDupe(dto) ? RULES_DUPE : RULES_ENCOUNTER;
     else battle.meaning = RULES_NO_BALLS;
     box.battle = battle.meaning;
     tell(RULES_EV_BATTLE, battle.area, battle.meaning, 0);
@@ -233,9 +308,9 @@ static void afterBattle(const uint32_t* dto, uint32_t* fs)
             tell(RULES_EV_FAINTED, GetValue(mon, SPECIES, 0), 0, mon->words[0]);
             box.changes++;
         }
-        if (battle.meaning == RULES_ENCOUNTER)
+        const int caught = dto[DTO_RESULT] == CAUGHT;
+        if (battle.meaning == RULES_ENCOUNTER || (battle.meaning == RULES_DUPE && caught))
         {
-            const int caught = dto[DTO_RESULT] == CAUGHT;
             add(kept()->used, battle.area);
             if (!caught) add(kept()->failed, battle.area);
             changed();
