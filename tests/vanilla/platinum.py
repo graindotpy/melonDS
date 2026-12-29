@@ -8,6 +8,7 @@ own functions. That needs a piece of code in the game, so take it out again
 with remove_agent(), or save in the game and start from that save.
 """
 
+import collections
 import functools
 import hashlib
 import json
@@ -25,6 +26,10 @@ ROM_SHA1 = "0862ec35b24de5c7e2dcb88c9eea0873110d755c"
 # Where call() puts its code and data. The game doesn't use this, but the
 # features may: only for making starting points.
 AGENT, BOX, GUEST = 0x023DE000, 0x023DE100, 0x023DE200
+
+# Someone or something in the overworld. y counts in half tiles, direction is N, S, W, E
+Character = collections.namedtuple("Character", "addr status id map graphics direction x y z")
+PLAYER = 0xFF       # its id
 
 
 @functools.lru_cache(None)
@@ -110,6 +115,23 @@ class Platinum(DS):
         m, _, x, z, d = struct.unpack("<5i", self.read(at, 20))
         return m, x, z, d
 
+    def characters(self):
+        """Everyone in the overworld now: people, signs, items and the player"""
+        man = self.u32(self.field + 0x38) if self.field else 0
+        if man >> 24 != 2:
+            return []
+        count, first = self.u32(man + 4), self.u32(man + 0x124)
+        out = []
+        for addr in range(first, first + count * 0x128, 0x128):
+            w = struct.unpack("<74I", self.read(addr, 0x128))
+            if w[0] & 1:
+                out.append(Character(addr, w[0], *w[2:5], w[10], *w[25:28]))
+        return out
+
+    def player(self):
+        """The player as a Character, or None while there is none"""
+        return next((c for c in self.characters() if c.id == PLAYER), None)
+
     def walking(self):
         """Whether the player can walk around: no menu, script, battle or map change"""
         fs = self.field
@@ -162,10 +184,13 @@ class Platinum(DS):
         code, self.guest = compile_guest(source, GUEST)
         self.write(GUEST, code)
 
+    def start_warp(self, map_name, x, z, direction=1):
+        self.call("FieldTask_StartMapChangeFly", self.field, enum("map_headers")[map_name], -1, x, z, direction)
+
     def warp(self, map_name, x, z, direction=1):
         """Any map by its name in map_headers. x and z count from the map's own
         corner indoors, and from Sinnoh's outside."""
-        self.call("FieldTask_StartMapChangeFly", self.field, enum("map_headers")[map_name], -1, x, z, direction)
+        self.start_warp(map_name, x, z, direction)
         self.until("the map change", self.walking, 1200)
 
     def give_mon(self, species, level):
@@ -180,6 +205,60 @@ class Platinum(DS):
     def give_item(self, name, count=1):
         bag = self.call("SaveData_GetBag", self.call("SaveData_Ptr"))
         return self.call("Bag_TryAddItem", bag, enum("items")[name], count, 11)
+
+    def quiet(self):
+        """From here on no wild Pokemon, trainer or scene of the story gets in the
+        way around Sandgem Town. The player gets running shoes, and texts and
+        battles are fast."""
+        save = self.call("SaveData_Ptr")
+        for name in ("SANDGEM_TOWN_STATE", "FOLLOWER_RIVAL_STATE", "ROUTE_202_STATE"):
+            var = self.call("FieldSystem_GetVarPointer", self.field, enum("vars_flags")["VAR_" + name])
+            self.write(var, struct.pack("<H", 9))
+        for name in ("YOUNGSTER_TRISTAN", "LASS_NATALIE", "YOUNGSTER_LOGAN", "TUBER_TRENTON", "TUBER_MARIEL"):
+            self.call("Script_SetTrainerDefeated", self.field, enum("trainers")["TRAINER_" + name])
+        first = self.call("Party_GetPokemonBySlotIndex", self.call("SaveData_GetParty", save), 0)
+        self.call("Pokemon_InitWith", first, 384, 100, 32, 0, 0, 0, 0)      # a repel needs a strong one
+        for badge in range(8):                                              # and it has to obey
+            self.call("TrainerInfo_SetBadge", self.call("SaveData_GetTrainerInfo", save), badge)
+        self.write(self.call("SpecialEncounter_GetRepelSteps", self.call("SaveData_GetSpecialEncounters", save)), b"\xFA")
+        options = self.call("SaveData_GetOptions", save)
+        self.call("Options_SetTextSpeed", options, 2)
+        self.call("Options_SetBattleScene", options, 1)
+        self.call("PlayerData_SetRunningShoes",
+                  self.call("FieldOverworldState_GetPlayerData", self.call("SaveData_GetFieldOverworldState", save)), 1)
+
+    def become(self, how):
+        """One of player_transitions, like "CYCLING". "WALKING" before a warp()"""
+        avatar = self.u32(self.field + 0x3C)
+        self.call("PlayerAvatar_SetTransitionState", avatar, 1 << enum("player_transitions")["PLAYER_TRANSITION_" + how])
+        self.call("PlayerAvatar_RequestChangeState", avatar)
+
+    def place(self, x, y, z, direction):
+        """Puts the player on a tile of the same map, without a map change"""
+        self.call("MapObject_SetPosDirFromCoords", self.player().addr, x, y, z, direction)
+
+    def fish(self):
+        """With the old rod. The player must face water."""
+        self.call("FieldSystem_CreateTask", self.field, self.sym("FieldTask_Fishing") | 1,
+                  self.call("FishingContext_Init", self.field, 4, 0))
+
+    def free_memory(self):
+        """What is left in the heaps that stay around in the overworld, by HeapID"""
+        return {heap: self.call("HeapExp_FndGetTotalFreeSize", heap) for heap in (0, 3, 4, 11, 32)}
+
+    def sprites(self):
+        """(models, animations, pictures, those in use) loaded for characters"""
+        at = self.u32(self.field + 0x38) + 0x18
+        def used(first, count, size=4):
+            return sum(self.u32(first + n * size) != 0xFFFF for n in range(count))
+        return used(at + 0x20, 8), used(at + 0x40, 8), used(at + 0x60, 32), used(self.u32(at + 0xF4), self.u32(at + 4), 8)
+
+    def mounts(self):
+        """How many Pokemon that somebody surfs on are drawn"""
+        effects = self.u32(self.u32(self.field + 0x40) + 0x1C)
+        first, tick = self.u32(effects + 12), self.sym("SurfMountRenderer_AnimTick") | 1
+        return sum(self.u32(at) & 1 and self.u32(at + 0xD4) == tick
+                   for at in range(first, first + self.u32(effects) * 0xE8, 0xE8))
 
     def save(self):
         """Saves like the game's menu does. Takes up to 1400 frames."""
