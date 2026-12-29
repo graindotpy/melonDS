@@ -846,7 +846,7 @@ static int reopenRoute(void)
     if (!yes) goto done;
     rules()->askedArea = rules()->area;
     rules()->asked++;
-    begin("It opens once you have both closed\nyour menus.|Then save the game, both of you, or\nit may close again.");
+    begin("It opens once you have both closed\nyour menus.|Then save the game, both of you,\nbefore you catch anything there.|Or it may close again, and that catch\ncan die.");
     WAIT(say());
 done:
     END_STEPS;

@@ -35,7 +35,10 @@ and the boxes.
   both are connected. It works for both players, whoever asks, and waits until neither
   is in a battle or a menu. A Pokemon that was dead only because the friend caught
   nothing there lives again, and stays in the box it is in. If one from there has died
-  on its own, the area stays closed.
+  on its own, the area stays closed. Both have to save before catching anything there:
+  if one goes back to a save from before that, the area closes again, and a new catch of
+  the other one can die. Without another bit in the save it looks the same as going back
+  to a save where a dead one still lived.
 - A Pokemon that faints in a battle is dead, also if it's revived in there. So is
   the one linked with it, wherever that is.
 - The dead go to boxes 15 to 18, or to a lower one if those are full. One stays in

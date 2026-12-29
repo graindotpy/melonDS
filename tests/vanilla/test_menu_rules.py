@@ -193,6 +193,23 @@ class Reopen(unittest.TestCase):
         self.pair.run(500)
         self.assertEqual((self.lists(a), self.lists(b)), lost)
 
+    def test_something_else_while_it_waits(self):
+        """The route stays closed for the one who isn't busy as well"""
+        r = test_rules
+        self.link()
+        a, b, here = self.a, self.b, {r.ROUTE_202}
+        r.flee(a)
+        self.pair.run(200)
+        r.fight(a)
+        self.ask(b)
+        r.agent(b)
+        r.give(b, r.SHINX, 5, r.ROUTE_203)      # used, but the record doesn't have it yet
+        self.pair.run(300)
+        self.assertEqual((self.lists(a), self.lists(b)), ((here, here, set()), ({r.ROUTE_203}, set(), here)))
+        r.run_away(a)
+        self.pair.run(400)
+        self.assertEqual((self.lists(a), self.lists(b)), ((set(),) * 3, ({r.ROUTE_203}, set(), set())))
+
     def test_dropped_at_once(self): self.dropped(0, 6, 12, 18)
     def test_dropped_later(self): self.dropped(24, 40, 60)
 

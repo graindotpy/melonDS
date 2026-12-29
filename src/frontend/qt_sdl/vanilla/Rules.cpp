@@ -478,7 +478,7 @@ void Rules::Reopen(Context& c, const State* theirs, Relation relation)
         toldLinked[area >> 3] &= ~(1 << (area & 7));
         toldGone[area >> 3] &= ~(1 << (area & 7));
         toldArea.erase(std::remove(toldArea.begin(), toldArea.end(), (u32)area), toldArea.end());
-        Say(c, "Soul link: {area} is open again for you and your friend. Save the game now, both of you.", area);
+        Say(c, "Soul link: {area} is open again for you and your friend. Save the game now, both of you, before you catch anything there, or that catch can die.", area);
     }
 }
 
@@ -535,7 +535,11 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
             {
                 // Both at the same time, or one could lose something there again
                 // while the other one is still in a battle
-                if (own.IsOpen(area) || !Has(f.open, area) || (f.flags & kBusy)) continue;
+                if (own.IsOpen(area) || !Has(f.open, area) || (f.flags & kBusy))
+                {
+                    if (Has(own.lost, area)) Add(o.lost, area);     // still
+                    continue;
+                }
                 Add(o.open, area);
                 Add(o.unuse, area);         // unless we still have the one from there, see below
                 any = true;
