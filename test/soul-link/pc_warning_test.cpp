@@ -272,7 +272,7 @@ static void InTime()
         CHECK(p->Shown.size() == 8);
         if (p->Shown.size() != 8) continue;
         CHECK(p->Shown[0].At - start >= 9000 && p->Shown[0].At - start <= 13000);
-        uint64_t reminder = p->Shown[4].At - p->Shown[0].At;
+        uint64_t reminder = p->Shown[4].At - p->Shown[3].At;
         CHECK(reminder >= 600000 && reminder <= 602000);
     }
 }
@@ -356,6 +356,134 @@ static void NothingOutdatedOnScreen()
     }
 }
 
+static void NotWhileSomeoneIsAtThePC()
+{
+    // They may be putting it right, and nobody knows until they leave
+    // The reminder
+    {
+        World w;
+        w.A.Deposit(w.A1);
+        w.Seconds(590);
+        w.B.Game.SetBusy(true);
+        w.Seconds(3);
+        size_t before = w.A.Shown.size() + w.B.Shown.size();
+        w.B.Deposit(w.B1);
+        w.Seconds(30);
+        w.B.Game.SetBusy(false);
+        w.Seconds(60);
+        CHECK(before == 8 && w.A.Shown.size() + w.B.Shown.size() == before);
+    }
+    // One that had to wait for a menu
+    {
+        World w;
+        w.A.Menu = true;
+        w.A.Deposit(w.A1);
+        w.Seconds(30);
+        w.B.Game.SetBusy(true);
+        w.Seconds(3);
+        w.B.Deposit(w.B1);
+        w.A.Menu = false;
+        w.Seconds(30);
+        w.B.Game.SetBusy(false);
+        w.Seconds(60);
+        CHECK(w.A.Shown.empty());
+    }
+    // The rest of one that is on screen
+    {
+        World w;
+        w.A.Deposit(w.A1);
+        while (w.B.Shown.empty() && w.Now < 200000) w.Frame();
+        w.B.Game.SetBusy(true);
+        w.Seconds(3);
+        size_t before = w.A.Shown.size();
+        w.B.Deposit(w.B1);
+        w.Seconds(30);
+        w.B.Game.SetBusy(false);
+        w.Seconds(60);
+        CHECK(w.B.Shown.size() == 1 && w.A.Shown.size() == before);
+    }
+}
+
+static void Interrupted()
+{
+    // After one time, the rest still comes. Twice is enough
+    for (int times : {1, 2, 3})
+        for (int how = 0; how < 2; how++)
+        {
+            World w;
+            w.A.Deposit(w.A1);
+            while ((int)w.B.Shown.size() < times && w.Now < 200000) w.Frame();
+            if (how == 0) w.B.Menu = true;
+            if (how == 1) w.B.Game.SetBusy(true);
+            w.Seconds(20);
+            CHECK((int)w.B.Shown.size() == times);
+            w.B.Menu = false; w.B.Game.SetBusy(false);
+            w.Seconds(60);
+            CHECK((int)w.B.Shown.size() == (times == 1 ? 4 : times));
+        }
+    // The same if it can't be read for a moment, which starts all over
+    for (int times : {1, 2})
+    {
+        World w;
+        w.A.Deposit(w.A1);
+        while ((int)w.B.Shown.size() < times && w.Now < 200000) w.Frame();
+        w.B.Game.At(w.B.Game.BoxSlot(5, 5) + 40)[0] ^= 1;
+        w.Seconds(3);
+        w.B.Game.At(w.B.Game.BoxSlot(5, 5) + 40)[0] ^= 1;
+        w.Seconds(60);
+        CHECK((int)w.B.Shown.size() == (times == 1 ? 1 + 4 : 2));
+    }
+    // After a long pause there's only the reminder
+    {
+        World w;
+        w.A.Deposit(w.A1);
+        while (w.B.Shown.size() < 2 && w.Now < 200000) w.Frame();
+        w.B.State = Player::Paused;
+        w.Seconds(700);
+        w.B.State = Player::Runs;
+        w.Seconds(60);
+        CHECK(w.B.Shown.size() == 6);
+    }
+    {
+        World w;
+        w.A.Deposit(w.A1);
+        while (w.B.Shown.empty() && w.Now < 200000) w.Frame();
+        w.B.State = Player::Paused;
+        w.Seconds(700);
+        w.B.State = Player::Runs;
+        w.Seconds(60);
+        CHECK(w.B.Shown.size() == 4);
+    }
+    // One more pair while the last time is on screen
+    {
+        World w;
+        w.A.Deposit(w.A1);
+        w.Seconds(7);
+        w.A.Deposit(w.A2);
+        w.Seconds(60);
+        CHECK(w.B.Messages.size() == 2 && w.B.Shown.size() == 3 + 4);
+    }
+}
+
+static void EveryPairIsRemindedOf()
+{
+    // Also if there's always a new one
+    World w;
+    w.A.Deposit(w.A1);
+    w.Seconds(60);
+    w.B.Shown.clear();
+    for (int i = 0; i < 6; i++)
+    {
+        w.A.Deposit(w.A2);
+        w.Seconds(240);
+        w.A.Withdraw(w.A2);
+        w.Seconds(240);
+    }
+    int told = 0;
+    for (auto& shown : w.B.Shown) told += shown.Text.find("BIDOOF") != std::string::npos;
+    CHECK(told >= 4 * 4 && told <= 5 * 4);
+}
+
 static void IgnoresAMomentOfDifference()
 {
     World w;
@@ -417,7 +545,9 @@ static void WaitsUntilThePlayerIsWalkingAround()
     }
     CHECK(w.Messages() == 0);
     w.B.Game.SetBusy(false);
-    w.Seconds(15);
+    w.Seconds(5);
+    CHECK(w.Messages() == 0);           // they may go to the PC now
+    w.Seconds(10);
     CHECK(w.A.Messages.size() == 1 && w.B.Messages.size() == 1);
 }
 
@@ -432,7 +562,7 @@ static void BetweenManyBattles()
         w.B.Game.SetBusy(true); w.Seconds(20);
         w.B.Game.SetBusy(false); w.Seconds(4);
     }
-    CHECK(w.A.Messages.size() == 1 && w.B.Messages.size() == 1);
+    for (Player* p : {&w.A, &w.B}) CHECK(p->Shown.size() >= 2 && p->Shown.size() <= 4);
 }
 
 static void WhilePaused()
@@ -531,6 +661,14 @@ static void NeedsNewsFromOneFriend()
         w.Seconds(15);
         CHECK(w.Messages() == 2);
     }
+    // Now and then something arrives late on a slow link
+    {
+        World w;
+        w.Seconds(5);
+        w.A.Deposit(w.A1);
+        for (int i = 0; i < 5; i++) { w.Seconds(2); w.Unlink(); w.Seconds(2.5); w.Linked = true; }
+        CHECK(w.Messages() == 2);
+    }
     // What was said long ago may not be so any more
     {
         World w;
@@ -612,7 +750,7 @@ static void AfterAReset()
     // It's another look at another save, so it's told again
     World w;
     w.A.Deposit(w.A1);
-    w.Seconds(15);
+    w.Seconds(30);
     CHECK(w.Messages() == 2);
     w.B.SetTitleScreen(true);
     w.Seconds(10);
@@ -728,7 +866,7 @@ static void AnythingGoes(uint32_t seed)
 
     // What the emulators may think: the last places while the player was free,
     // with some room for when exactly they look
-    int freeFrames[2] = {};
+    int freeFrames[2] = {}, busyFrames[2] = {};
     bool maybe[2][2][2] = {};               // player, Pokemon, in the party
     uint64_t last[2][2][2] = {};
     auto split = [&](int i) { return players[0]->InParty(*mons[0][i]) != players[1]->InParty(*mons[1][i]); };
@@ -737,6 +875,7 @@ static void AnythingGoes(uint32_t seed)
         {
             bool runs = players[p]->State == Player::Runs;
             if (runs) freeFrames[p] = busy[p] ? 0 : freeFrames[p] + 1;
+            if (runs) busyFrames[p] = busy[p] ? busyFrames[p] + 1 : 0;
             for (int i = 0; i < 2; i++)
             {
                 bool inParty = players[p]->InParty(*mons[p][i]);
@@ -750,9 +889,12 @@ static void AnythingGoes(uint32_t seed)
         auto recent = [&](int p, int i, bool inParty) { return w.Now - last[p][i][inParty] < 8000; };
         for (int p = 0; p < 2; p++)
             for (size_t n = before[p]; n < players[p]->Shown.size(); n++)
+            {
+                CHECK(busyFrames[p] == 0 && busyFrames[1 - p] * 17 < 7000);
                 for (int i = 0; i < 2; i++)
                     if (players[p]->Shown[n].Text.find(mons[p][i]->Name) != std::string::npos)
                         CHECK((recent(0, i, true) && recent(1, i, false)) || (recent(0, i, false) && recent(1, i, true)));
+            }
     };
 
     for (int step = 0; step < 60; step++)
@@ -816,6 +958,9 @@ int main(int argc, char** argv)
     StaysLongEnoughToRead();
     InTime();
     NothingOutdatedOnScreen();
+    NotWhileSomeoneIsAtThePC();
+    Interrupted();
+    EveryPairIsRemindedOf();
     IgnoresAMomentOfDifference();
     BothAtThePC();
     WaitsUntilThePlayerIsWalkingAround();

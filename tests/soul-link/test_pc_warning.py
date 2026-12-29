@@ -106,6 +106,29 @@ class PCWarning(SoulLinkTest):
         self.put(host, 1)
         wait_for("the host's second warning", lambda: len(messages(host)) == 2, 20)
 
+    def test_starts_over_with_a_new_link_or_game(self):
+        host, guest = self.play()
+        # The same two, but the other one opens the room, so their numbers change
+        guest.cmd("leave")
+        host.cmd("leave")
+        wait_for("both to be alone", lambda: host.status()["mode"] == guest.status()["mode"] == 0)
+        guest.cmd("host", self.relay.addr, "Guest")
+        code = wait_for("a room code", lambda: guest.status()["code"])
+        host.cmd("join", self.relay.addr, code, "Host")
+        self.wait_linked(guest, host)
+        self.put(host, 1)
+        wait_for("the guest's warning", lambda: messages(guest) == [IN_GUESTS_PARTY], 20)
+        wait_for("the host's warning", lambda: messages(host) == [IN_HOSTS_PC], 5)
+
+        # Another look at the save tells it again, but not before it's loaded
+        guest.cmd("open", guest.rom)
+        time.sleep(12)
+        self.assertEqual(messages(guest), [IN_GUESTS_PARTY])
+        del guest.image
+        self.put(guest, 0)
+        wait_for("the warning again", lambda: messages(guest) == [IN_GUESTS_PARTY] * 2, 25)
+        self.assertEqual(messages(host), [IN_HOSTS_PC])
+
     def test_can_be_turned_off(self):
         # By one player, here. The other still gets theirs
         host, guest = self.play("", "[SoulLink]\nWarnSplitPairs = false\n")

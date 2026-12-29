@@ -28,6 +28,11 @@
 
 using namespace melonDS;
 
+void SoulLinkPCHost::LoadSettings(EmuInstance& instance)
+{
+    Enabled = instance.getGlobalConfig().GetBool("SoulLink.WarnSplitPairs");
+}
+
 void SoulLinkPCHost::SetSession(u32 number)
 {
     if (number != Session) Warning.NewLink();
@@ -62,11 +67,11 @@ void SoulLinkPCHost::Send(const uint8_t* data, uint32_t len)
 
 bool SoulLinkPCHost::CanShow()
 {
+    // When it's off here, the friend still gets what they need for theirs
+    if (!Enabled) return false;
     // Not under the menu or the library, which cover the game
     MainWindow* window = Instance->getMainWindow();
-    if (window && window->isOverlayActive()) return false;
-    // When it's off here, the friend still gets what they need for theirs
-    return Instance->getGlobalConfig().GetBool("SoulLink.WarnSplitPairs");
+    return !window || !window->isOverlayActive();
 }
 
 void SoulLinkPCHost::Show(const std::string& text)

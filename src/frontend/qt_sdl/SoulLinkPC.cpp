@@ -43,6 +43,7 @@ constexpr size_t kMaxNamed = 3;     // pairs in one message
 // sentence. Showing it again just before that makes it last.
 constexpr uint64_t kShowInterval = 2400;
 constexpr int kShowTimes = 4;
+constexpr int kEnoughTimes = 2;     // if something gets in between after that, it's over
 
 constexpr uint8_t kMagic[4] = {'S', 'L', 'P', 'C'};
 constexpr uint8_t kPacketVersion = 2;
@@ -189,6 +190,9 @@ void SoulLinkPC::Compare(const News& theirs, Host& host)
     bool remind = host.NowMs() >= NextReminder;
     std::vector<int> tell;
     bool news = false;
+    SplitPairs = 0;
+    // Whoever is at the PC may be about to put it right
+    Certain = Ours.Certain && theirs.Certain;
     for (int i = 1; i <= kMaxArea; i++)
     {
         Pair& pair = Pairs[i];
@@ -202,9 +206,9 @@ void SoulLinkPC::Compare(const News& theirs, Host& host)
         pair.OursInParty = a.Where == Place::Party;
         pair.Ours = a.Name;
         pair.Theirs = b.Name;
-        // Whoever is at the PC may be about to put it right
-        if (Ours.Certain && theirs.Certain && pair.Split < kSplitLooks) pair.Split++;
+        if (Certain && pair.Split < kSplitLooks) pair.Split++;
         if (pair.Split < kSplitLooks) continue;
+        SplitPairs++;
 
         bool onScreen = TimesToShow > 0 && std::find(Telling.begin(), Telling.end(), i) != Telling.end();
         if (!onScreen && (!pair.Told || remind)) news = true;
@@ -213,7 +217,6 @@ void SoulLinkPC::Compare(const News& theirs, Host& host)
     if (!news) return;
     Telling = std::move(tell);
     TimesToShow = kShowTimes;
-    NextShow = 0;
 }
 
 void SoulLinkPC::Show(Host& host)
@@ -229,20 +232,27 @@ void SoulLinkPC::Show(Host& host)
         return;
     }
     // The game may go on under a menu, where nobody sees it
-    if (!host.CanShow())
+    if (!Certain || !Ours.Certain || !host.CanShow())
     {
         NextShow = now + kLookInterval;
         return;
     }
+    int shown = kShowTimes - TimesToShow;
+    if (shown >= kEnoughTimes && now - LastShow > 2 * kShowInterval)
+    {
+        TimesToShow = 0;
+        return;
+    }
+
     std::string text = Text();
     host.Show(text);
-    if (TimesToShow == kShowTimes)
-    {
-        host.Log(text);
-        NextReminder = now + kReminderInterval;
-    }
-    for (int i : Telling) Pairs[i].Told = true;
+    if (shown == 0) host.Log(text);
     TimesToShow--;
+    if (shown + 1 >= kEnoughTimes)
+        for (int i : Telling) Pairs[i].Told = true;
+    // One about only some of them doesn't put off the reminder for the others
+    if ((int)Telling.size() == SplitPairs) NextReminder = now + kReminderInterval;
+    LastShow = now;
     NextShow = now + kShowInterval;
 }
 

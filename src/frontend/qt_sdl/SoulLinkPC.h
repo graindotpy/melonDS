@@ -107,10 +107,12 @@ private:
         std::string Ours, Theirs;
     };
     Pair Pairs[SoulLinkPCGame::kMaxArea + 1];
+    bool Certain = false;       // whether both sides were, when they were compared
+    int SplitPairs = 0;         // how many are split for long enough to tell
 
     std::vector<int> Telling;   // the areas of the pairs in the message on screen
     int TimesToShow = 0;
-    uint64_t NextShow = 0, NextReminder = 0;
+    uint64_t LastShow = 0, NextShow = 0, NextReminder = 0;
 };
 
 #endif // SOULLINKPC_H

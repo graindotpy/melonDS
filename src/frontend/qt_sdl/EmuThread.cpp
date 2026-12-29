@@ -84,6 +84,8 @@ EmuThread::EmuThread(EmuInstance* inst, QObject* parent) : QThread(parent)
     emuStatus = emuStatus_Paused;
     emuPauseStack = emuPauseStackRunning;
     emuActive = false;
+
+    soulLinkPC.LoadSettings(*inst);
 }
 
 void EmuThread::attachWindow(MainWindow* window)

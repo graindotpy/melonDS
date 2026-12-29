@@ -35,7 +35,10 @@ namespace melonDS { class NDS; }
 class SoulLinkPCHost : private SoulLinkPC::Host
 {
 public:
-    // Call first, with a number that changes whenever the link is set up again
+    // Call once, before the emulation thread runs: settings aren't safe to add
+    // while another thread reads them
+    void LoadSettings(EmuInstance& instance);
+    // Call before Update, with a number that changes whenever the link is set up again
     void SetSession(melonDS::u32 number);
     // Call between frames, and now and then while paused. nds is null if no
     // game is running. send passes a packet to the other players, whose
@@ -51,6 +54,7 @@ private:
     void Log(const std::string& text) override;
 
     SoulLinkPC Warning;
+    bool Enabled = true;
     melonDS::u32 Session = 0, LastFrame = 0;
 
     // Only during Update
