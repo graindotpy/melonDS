@@ -1788,6 +1788,14 @@ void EmuThread::run()
             if (emuInstance->firmwareSave)
                 emuInstance->firmwareSave->CheckFlush();
 
+            // Soul link: keep failed areas across restarts, connected or not
+            if (emuInstance->ndsSave)
+            {
+                std::string message = soulLinkAreas.Frame(*nds, emuInstance->ndsSave->GetPath());
+                if (!message.empty())
+                    emuInstance->osdAddMessage(0, "%s", message.c_str());
+            }
+
             emuInstance->drawScreen();
 
             if (measured)
