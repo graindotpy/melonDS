@@ -105,6 +105,11 @@ endif()
 
 option(BUILD_QT_SDL "Build Qt/SDL frontend" ON)
 
+option(BUILD_SOUL_LINK_TESTS "Build the tests for the Project PM bridge (Linux only)" OFF)
+if (BUILD_SOUL_LINK_TESTS)
+    enable_testing()
+endif()
+
 add_subdirectory(src)
 
 if (BUILD_QT_SDL)

@@ -1,0 +1,154 @@
+/*
+    Copyright 2016-2026 melonDS team
+
+    This file is part of melonDS.
+
+    melonDS is free software: you can redistribute it and/or modify it under
+    the terms of the GNU General Public License as published by the Free
+    Software Foundation, either version 3 of the License, or (at your option)
+    any later version.
+
+    melonDS is distributed in the hope that it will be useful, but WITHOUT ANY
+    WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+    FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with melonDS. If not, see http://www.gnu.org/licenses/.
+*/
+
+// Drives the real emulator from a test: one command per line on stdin, one
+// reply per line on stdout, starting with "@". Everything else on stdout is
+// the emulator's own log. Linked into soul-link-testapp only, never into the
+// melonDS that people play with.
+
+#include <QAction>
+#include <QApplication>
+#include <QByteArray>
+#include <QMetaObject>
+#include <QStringList>
+#include <QWidget>
+
+#include <cstdio>
+#include <iostream>
+#include <string>
+#include <thread>
+
+#include "EmuInstance.h"
+#include "MpOnline.h"
+#include "NDS.h"
+#include "Window.h"
+
+extern EmuInstance* emuInstances[];
+
+static QString hex(const void* data, int len)
+{
+    return QString::fromLatin1(QByteArray((const char*)data, len).toHex());
+}
+
+static QString runCommand(const QStringList& a)
+{
+    EmuInstance* inst = emuInstances[0];
+    if (!inst || a.isEmpty()) return "ERR not ready";
+    MainWindow* win = inst->getMainWindow();
+    EmuThread* thread = inst->getEmuThread();
+    const QString cmd = a[0];
+
+    if (cmd == "ping") return thread->emuIsActive() ? "active" : "idle";
+
+    // ---- the online game, as the menu starts it ----
+    if ((cmd == "host" && a.size() == 3) || (cmd == "join" && a.size() == 4))
+    {
+        MpOnlineTarget t;
+        if (!MpOnlineResolve(a[1].toUtf8().constData(), MpOnlineDefaultPort, &t))
+            return "ERR resolve";
+        if (cmd == "host") MpOnlineHost(t, a[2].toUtf8().constData());
+        else MpOnlineJoin(t, a[2].toUtf8().constData(), a[3].toUtf8().constData());
+        return "ok";
+    }
+    if (cmd == "leave") { MpOnlineStop(); return "ok"; }
+    if (cmd == "status")
+    {
+        MpOnlineStatus st;
+        MpOnlineGetStatus(&st);
+        QStringList names;
+        for (int r = 1; r <= 8; r++) names << st.roster[r];
+        return QString("%1|%2|%3|%4|%5|%6").arg(st.mode).arg(st.peers).arg(st.myRole)
+            .arg(st.code, st.text, names.join(','));
+    }
+
+    // ---- main RAM, where the game's mailboxes are ----
+    if (cmd == "peek" && a.size() == 3)
+    {
+        melonDS::NDS* nds = inst->getNDS();
+        const unsigned off = a[1].toUInt(nullptr, 16) & nds->MainRAMMask;
+        const unsigned len = a[2].toUInt();
+        if (off + len > nds->MainRAMMask + 1) return "ERR range";
+        return hex(&nds->MainRAM[off], len);
+    }
+    if (cmd == "poke" && a.size() == 3)
+    {
+        melonDS::NDS* nds = inst->getNDS();
+        const unsigned off = a[1].toUInt(nullptr, 16) & nds->MainRAMMask;
+        const QByteArray data = QByteArray::fromHex(a[2].toLatin1());
+        if (off + data.size() > nds->MainRAMMask + 1) return "ERR range";
+        memcpy(&nds->MainRAM[off], data.constData(), data.size());
+        return "ok";
+    }
+
+    // ---- what a player does in the emulator ----
+    if (cmd == "action" && a.size() >= 2)
+    {
+        const QString text = a.mid(1).join(' ');
+        for (QAction* act : win->findChildren<QAction*>())
+        {
+            if (act->text().remove('&') != text) continue;
+            if (!act->isEnabled()) return "disabled";
+            act->trigger();
+            return "ok";
+        }
+        return "ERR no such action";
+    }
+    if (cmd == "hasaction" && a.size() >= 2)
+    {
+        const QString text = a.mid(1).join(' ');
+        for (QAction* act : win->findChildren<QAction*>())
+            if (act->text().remove('&') == text) return "1";
+        return "0";
+    }
+    if (cmd == "menukey") { QMetaObject::invokeMethod(win, "onMenuHotkey"); return "ok"; }
+    if (cmd == "overlay") return win->isOverlayActive() ? "1" : "0";
+    if (cmd == "running") return thread->emuIsRunning() ? "1" : "0";
+    if (cmd == "fastforward" && a.size() == 2)
+    {
+        inst->fastForwardToggled = (a[1] == "1");
+        return "ok";
+    }
+    if (cmd == "windows")
+    {
+        QStringList out;
+        for (QWidget* w : QApplication::topLevelWidgets())
+            if (w->isVisible()) out << w->windowTitle();
+        return out.join('|');
+    }
+    return "ERR unknown command";
+}
+
+static void startControl()
+{
+    std::thread([]()
+    {
+        std::string line;
+        while (std::getline(std::cin, line))
+        {
+            const QStringList args = QString::fromStdString(line).split(' ', Qt::SkipEmptyParts);
+            QString reply;
+            QMetaObject::invokeMethod(qApp, [&]() { reply = runCommand(args); },
+                Qt::BlockingQueuedConnection);
+            printf("@%s\n", reply.toUtf8().constData());
+            fflush(stdout);
+        }
+        // the test went away
+        _Exit(0);
+    }).detach();
+}
+Q_COREAPP_STARTUP_FUNCTION(startControl)

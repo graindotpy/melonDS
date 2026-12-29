@@ -288,3 +288,8 @@ if (ENABLE_OGLRENDERER)
     target_compile_definitions(melonDS PUBLIC MELONDS_GL_HEADER=${MELONDS_GL_HEADER})
     target_compile_definitions(core PUBLIC MELONDS_GL_HEADER=${MELONDS_GL_HEADER})
 endif()
+
+# Here rather than at the top level, because the tests link the same libraries
+if (BUILD_SOUL_LINK_TESTS)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/tests/soul-link ${CMAKE_BINARY_DIR}/tests/soul-link)
+endif()
