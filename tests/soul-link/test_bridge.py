@@ -277,6 +277,36 @@ class StayingConnected(SoulLinkTest):
                  lambda: guest.peek(PARTY_IMP, PARTY_SIZE) == party, 8)
 
 
+class Lan(SoulLinkTest):
+    """The link that goes with a LAN lobby, without the lobby itself."""
+
+    def test_join_leave_and_return(self):
+        host, guest = self.start("Host"), self.start("Guest")
+        guest.cmd("lanjoin")            # nobody there yet: it keeps trying
+        time.sleep(1)
+        host.cmd("lanhost")
+        self.wait_linked(host, guest)
+        party = pattern(7, PARTY_SIZE)
+        host.poke(PARTY_EXP, party)
+        wait_for("the host's party", lambda: guest.peek(PARTY_IMP, PARTY_SIZE) == party)
+
+        guest.cmd("lanstop")
+        wait_for("the host to notice", lambda: not host.sees(2))
+        guest.cmd("lanjoin")
+        self.wait_linked(host, guest)
+        self.assertEqual(guest.u8(ROLE), 2)
+
+        host.cmd("lanstop")
+        wait_for("the guest to notice", lambda: not guest.sees(1))
+        host.cmd("lanhost")
+        self.wait_linked(host, guest)
+
+    def test_online_game_outlives_the_lobby(self):
+        host, guest = self.connect()
+        host.cmd("lanstop")
+        self.assertStaysLinked(host, guest, 2)
+
+
 class OnlineWindow(SoulLinkTest):
     """The Online Game window stays open next to the running game."""
     A, SELECT, START, RIGHT = 0, 2, 3, 4

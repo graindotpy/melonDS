@@ -68,6 +68,10 @@ static QString runCommand(const QStringList& a)
         return "ok";
     }
     if (cmd == "leave") { MpOnlineStop(); return "ok"; }
+    // a LAN lobby hands its session over with these. The address is as the LAN code has it
+    if (cmd == "lanhost") { MpLanHost(); return "ok"; }
+    if (cmd == "lanjoin") { MpLanJoin(0x0100007F); return "ok"; }       // 127.0.0.1
+    if (cmd == "lanstop") { MpLanStop(); return "ok"; }
     if (cmd == "status")
     {
         MpOnlineStatus st;
