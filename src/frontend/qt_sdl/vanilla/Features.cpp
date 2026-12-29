@@ -27,6 +27,7 @@ std::vector<std::unique_ptr<Feature>> Link::AllFeatures()
     std::vector<std::unique_ptr<Feature>> list;
     list.push_back(MakeMultiplayer());
     list.push_back(MakeItems());
+    list.push_back(MakeHms());
     return list;
 }
 
