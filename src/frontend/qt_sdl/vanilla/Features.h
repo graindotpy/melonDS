@@ -31,6 +31,7 @@ std::unique_ptr<Feature> MakeMultiplayer();
 std::unique_ptr<Feature> MakeItems();
 std::unique_ptr<Feature> MakeHms();
 std::unique_ptr<Feature> MakeFollowers();
+std::unique_ptr<Feature> MakeMenu();
 
 }
 

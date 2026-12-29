@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+"""Tests for the "menu" feature in the real game: the quick menu on Select. They
+press the buttons a player would, and read what is on the screen from the menu's
+own memory. See README.md.
+
+    cd tests/vanilla && python3 -m unittest -v test_menu
+"""
+
+import functools
+import os
+import pathlib
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from linked import LinkedPlatinum
+from platinum import GUEST, Platinum, enum, ready_to_travel
+
+VANILLA = pathlib.Path(__file__).resolve().parents[2] / "src/frontend/qt_sdl/vanilla"
+BLOCK, BLOCK_END = 0x023B4000, 0x023B9000
+MON, BOX_MON = 236, 136         # bytes of a Pokemon in the party and in a box
+PID, SPECIES, ITEM, EXP, FRIENDSHIP, MOVE, MOVE_PP, PP_UPS, IS_EGG, FORM = 0, 5, 6, 8, 9, 54, 58, 62, 76, 112
+RULES_MARK, STATUS, LEVEL, HP, MAX_HP = 114, 160, 161, 163, 164
+DEAD = 0xD1ED                   # the soul link rules' mark, guest/rules.h
+GYMS = {"Vanilla.Items": 1, "Vanilla.LevelCap": 1, "Vanilla.InfiniteCandies": 0, "Vanilla.TradeEvolutions": 1,
+        "Vanilla.ReusableTMs": 0}
+CAP = 14                        # without a badge
+MAIN = ["Infinite Repel: off", "Heal the party", "PC", "Give a status", "Level all to 14", "Relearn a move", "Evolve",
+        "Close"]
+
+
+@functools.cache
+def variables():
+    """Where the menu keeps its own variables"""
+    with tempfile.TemporaryDirectory() as tmp:
+        sys.path.insert(0, str(VANILLA / "guest"))
+        import build
+        elf = pathlib.Path(tmp) / "menu.elf"
+        base, size = build.block("menu")
+        subprocess.run(["arm-none-eabi-gcc", *build.CFLAGS, "-I" + str(build.HERE), str(build.HERE / "menu.c"),
+                        f"-Wl,-T,{build.HERE / 'vp.ld'},--defsym=VP_BASE={base},--defsym=VP_SIZE={size},--build-id=none",
+                        "-lgcc", "-o", str(elf)], check=True)
+        lines = subprocess.run(["arm-none-eabi-nm", str(elf)], check=True, capture_output=True, text=True).stdout
+    return {name: int(at, 16) for at, _, name in map(str.split, lines.splitlines())}
+
+
+OTHERS = {0x1DE: " ", 0x188: "e", 0x1AB: "!", 0x1AC: "?", 0x1AD: ",", 0x1AE: ".", 0x1B1: "/", 0x1B3: "'", 0x1BE: "-",
+          0x1C4: ":", 0xE000: "\n", 0x25BC: "|"}
+
+
+def words(codes):
+    out = ""
+    for c in codes:
+        if c == 0xFFFF:
+            break
+        out += (chr(c - 0x121 + 48) if 0x121 <= c <= 0x12A else chr(c - 0x12B + 65) if 0x12B <= c <= 0x144
+                else chr(c - 0x145 + 97) if 0x145 <= c <= 0x15E else OTHERS.get(c, "~"))
+    return out
+
+
+class Player:
+    def __init__(self, settings=GYMS, seed=1):
+        self.game = ready_to_travel(seed, LinkedPlatinum({"Vanilla.Menu": 1, **settings}))
+        self.find()
+        self.game.call("Options_SetTextSpeed", self.game.call("SaveData_GetOptions", self.save), 2)
+
+    def find(self):
+        self.save = self.game.call("SaveData_Ptr")
+        self.party = self.game.call("SaveData_GetParty", self.save)
+        self.boxes = self.game.call("SaveData_GetPCBoxes", self.save)
+        self.flags = self.game.call("SaveData_GetVarsFlags", self.save)
+
+    def x(self): return self.game.call("PlayerAvatar_GetXPos", self.game.u32(self.game.field + 60))
+
+    # ---- Pokemon ----
+    def count(self): return self.game.call("Party_GetCurrentCount", self.party)
+    def mon(self, slot): return self.game.call("Party_GetPokemonBySlotIndex", self.party, slot)
+    def boxed(self, n): return self.game.call("PCBoxes_GetBoxMonAt", self.boxes, n // 30, n % 30)
+    def get(self, mon, what): return self.game.call("Pokemon_GetValue", mon, what, 0)
+    def get_boxed(self, n, what): return self.game.call("BoxPokemon_GetValue", self.boxed(n), what, 0)
+
+    def set(self, mon, what, value):
+        self.game.w32(GUEST + 0x800, value)
+        self.game.call("Pokemon_SetValue", mon, what, GUEST + 0x800)
+
+    def make(self, name, level, **values):
+        """A new Pokemon's bytes"""
+        mon = self.game.call("Pokemon_New", 11)
+        self.game.call("Pokemon_InitWith", mon, enum("species")["SPECIES_" + name], level, 32, 0, 0, 0, 0)
+        for what, value in values.items():
+            self.set(mon, globals()[what], value)
+        data = self.game.read(mon, MON)
+        self.game.call("Heap_Free", mon)
+        return data
+
+    def set_party(self, *mons):
+        self.game.call("Party_Init", self.party)
+        for data in mons:
+            self.game.write(GUEST + 0x800, data)
+            self.game.call("Party_AddPokemon", self.party, GUEST + 0x800)
+
+    def store(self, n, data): self.game.write(self.boxed(n), data[:BOX_MON])
+
+    # ---- the menu ----
+    def var(self, name, offset=0): return self.game.u32(variables()[name] + offset)
+    def list_open(self): return self.var("list", 8) != 0
+    def message_open(self): return self.var("messageWindow") != 0
+
+    def choices(self):
+        strings, out = self.var("list"), []
+        for n in range(self.var("list", 24)):
+            at = self.game.u32(strings + 8 * n)     # a String: capacity, length, integrity, text
+            out.append(words(struct.unpack("<40H", self.game.read(at + 8, 80))))
+        return out
+
+    def open(self):
+        self.game.press("select", 4, 6)
+        self.wait_list()
+
+    def wait_list(self):
+        self.game.until("a list", self.list_open, 900)
+        self.game.run(6)
+
+    def pick(self, start):
+        """The entry that begins like this"""
+        self.wait_list()
+        want = next(i for i, c in enumerate(self.choices()) if c.startswith(start))
+        cursor = self.cursor()
+        for _ in range(abs(want - cursor)):
+            self.game.press("down" if want > cursor else "up", 3, 5)
+        assert self.cursor() == want, "the cursor is on it"
+        self.game.press("a", 3, 6)
+
+    def cursor(self):
+        # Menu: the template's 12 bytes, then a pointer, the cancel keys and the place
+        return self.game.u8(self.var("list", 4) + 12 + 4 + 4 + self.CURSOR)
+    CURSOR = 1
+
+    def message(self):
+        """What the message says, once it is all there, also over several pages"""
+        self.game.until("a message", self.message_open, 1500)
+        return words(struct.unpack("<256H", self.game.read(variables()["text"], 512)))
+
+    def through(self):
+        """On with A until the message is gone"""
+        said = self.message()
+        for _ in range(60):
+            if not self.message_open() or not said.startswith(self.message()):
+                return said
+            self.game.press("a", 3, 13)
+        raise TimeoutError("the message stays")
+
+    def answer(self, yes):
+        said = self.message()
+        self.game.run(150)
+        self.game.press("a" if yes else "b", 3, 3)
+        return said
+
+    def in_screen(self):
+        """One of the game's own screens is there, instead of the map"""
+        processes = self.game.u32(self.game.field)
+        return self.game.u32(processes) == 0 and self.game.u32(processes + 4) != 0
+
+    def wait_screen(self):
+        self.game.until("a screen", self.in_screen, 600)
+        self.game.run(150)
+
+    def pick_mon(self, slot):
+        """In the party screen: two columns, the first on the left"""
+        self.wait_screen()
+        for _ in range(slot // 2):
+            self.game.press("down", 3, 12)
+        if slot % 2:
+            self.game.press("right", 3, 12)
+        self.game.press("a", 3, 12)
+
+    def close(self):
+        self.wait_list()
+        self.pick("Close")
+        self.game.until("walking", self.game.walking, 60)
+
+
+class Opens(unittest.TestCase):
+    def test_entries_and_closing(self):
+        me = Player()
+        me.game.warp("MAP_HEADER_SANDGEM_TOWN", 178, 844)
+        for how in ("b", "select", "close"):
+            me.game.run(20)
+            me.open()
+            self.assertEqual(me.choices(), MAIN)
+            self.assertFalse(me.game.walking())
+            if how == "close":
+                me.close()
+            else:
+                me.game.press(how, 3, 12)
+            self.assertTrue(me.game.walking(), how)
+            x = me.x()
+            me.game.run(60, "left" if how != "select" else "right")
+            self.assertNotEqual(me.x(), x, "can walk again")
+
+    def test_without_the_level_cap(self):
+        for settings in ({}, {**GYMS, "Vanilla.LevelCap": 0}):
+            me = Player(settings)
+            before = me.get(me.mon(0), EXP)
+            me.open()
+            self.assertEqual(me.choices()[4], "Level all to cap")
+            me.pick("Level")
+            self.assertIn("no level cap", me.through())
+            me.close()
+            self.assertEqual(me.get(me.mon(0), EXP), before)
+
+    def test_only_select_and_only_while_walking(self):
+        me = Player()
+        me.game.press("select l", 4, 20)
+        self.assertTrue(me.game.walking())
+        me.game.press("x", 4, 40)               # the game's own menu
+        me.game.press("select", 4, 20)
+        self.assertFalse(me.list_open())
+        me.game.press("b", 4, 40)
+        me.game.start_battle(species=396, level=2)
+        for _ in range(30):
+            me.game.press("select", 4, 26)
+            self.assertFalse(me.list_open() or me.message_open())
+
+    def test_blocked_places(self):
+        me = Player()
+        for name, x, z in (("MAP_HEADER_AMITY_SQUARE", 32, 32), ("MAP_HEADER_BATTLE_TOWER", 10, 10)):
+            me.game.warp(name, x, z)
+            me.game.press("select", 4, 6)
+            self.assertIn("can't be used here", me.through())
+            me.game.run(20)
+            self.assertFalse(me.list_open())
+        me.game.warp("MAP_HEADER_ROUTE_202", 170, 830)
+        me.open()
+
+    def test_soft_reset(self):
+        me = Player()
+        me.game.save()
+        me.game.remove_agent()
+        me.open()
+        me.game.run(4, "l r start select")
+        me.game.run(30)
+        me.game.continue_game()
+        me.open()
+        self.assertEqual(me.choices(), MAIN)
+
+
+class Repel(unittest.TestCase):
+    def encounters(self, on, first_level):
+        me = Player()
+        me.set_party(me.make("TURTWIG", first_level))
+        me.game.warp("MAP_HEADER_ROUTE_202", 164, 826)
+        if on:
+            me.open()
+            me.pick("Infinite Repel: off")
+            me.wait_list()
+            self.assertEqual(me.choices()[0], "Infinite Repel: on")
+            me.close()
+        steps = me.game.call("SpecialEncounter_RepelStepsEmpty",
+                             me.game.call("SaveData_GetSpecialEncounters", me.save))
+        self.assertEqual(steps, 1, "the save knows nothing of it")
+        for n in range(150):
+            me.game.run(24, ("up", "down")[n % 2])
+            if not me.game.walking():
+                return n
+        return None
+
+    def test_off(self): self.assertIsNotNone(self.encounters(False, 40))
+    def test_on(self): self.assertIsNone(self.encounters(True, 40))
+    def test_on_with_a_weak_first(self): self.assertIsNotNone(self.encounters(True, 1), "as with a normal Repel")
+
+    def test_is_remembered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Pok\u00e9mon.sav")
+            me = Player()
+            me.game.save()
+            me.game.save_path(path)
+            for want in ("on", "off"):
+                shown = len(me.game.shown())
+                me.open()
+                me.pick("Infinite")
+                me.wait_list()
+                self.assertEqual(os.listdir(tmp), ["Pok\u00e9mon.sav.menu"] if want == "on" else [])
+                me.game.restart()
+                me.game.continue_game()
+                self.assertEqual("Infinite Repel is on" in me.game.shown()[shown:], want == "on")
+                me.open()
+                self.assertEqual(me.choices()[0], "Infinite Repel: " + want)
+                me.game.press("b", 3, 12)
+
+
+class Heal(unittest.TestCase):
+    def test_heal(self):
+        me = Player()
+        hurt = {"HP": 1, "STATUS": 0x10, "MOVE_PP": 0, "PP_UPS": 1}
+        me.set_party(me.make("TURTWIG", 10, **hurt), me.make("STARLY", 10, **{**hurt, "HP": 0}),
+                     me.make("STARLY", 10, **{**hurt, "HP": 0, "RULES_MARK": DEAD}), me.make("SHINX", 10, IS_EGG=1, **hurt))
+        same = [me.game.read(me.mon(n), MON) for n in (2, 3)]
+        me.open()
+        me.pick("Heal")
+        self.assertIn("fully healed", me.through())
+        me.close()
+        for n in (0, 1):
+            mon = me.mon(n)
+            self.assertEqual(me.get(mon, HP), me.get(mon, MAX_HP))
+            self.assertEqual(me.get(mon, STATUS), 0)
+            self.assertEqual(me.get(mon, MOVE_PP), me.game.call("MoveTable_CalcMaxPP", me.get(mon, MOVE), 1))
+        self.assertEqual([me.game.read(me.mon(n), MON) for n in (2, 3)], same, "the dead and eggs stay as they are")
+
+
+class Status(unittest.TestCase):
+    def give(self, me, slot, *picks):
+        me.pick("Give")
+        me.pick_mon(slot)
+        for p in picks:
+            me.wait_list()
+            me.pick(p)
+        return me.through()
+
+    def test_each(self):
+        me = Player()
+        me.open()
+        for picks, want in ((["Burn"], 0x10), (["Poison"], 8), (["Bad"], 0x80), (["Paralysis"], 0x40), (["Freeze"], 0x20),
+                            (["Sleep", "1"], 2), (["Sleep", "4"], 5), (["No"], 0)):
+            self.give(me, 0, *picks)
+            self.assertEqual(me.get(me.mon(0), STATUS), want, picks)
+        self.assertEqual(me.get(me.mon(1), STATUS), 0)
+        me.close()
+
+    def test_refused(self):
+        me = Player()
+        me.set_party(me.make("MAGMAR", 10), me.make("STEELIX", 10), me.make("STARLY", 10, HP=0),
+                     me.make("STARLY", 10, IS_EGG=1), me.make("STARLY", 10, RULES_MARK=DEAD))
+        me.open()
+        self.assertIn("can't get", self.give(me, 0, "Burn"))
+        self.assertIn("can't get", self.give(me, 1, "Bad"))
+        for slot in (2, 3, 4):
+            self.assertIn("won't work", self.give(me, slot))
+        self.assertEqual([me.get(me.mon(n), STATUS) for n in range(5)], [0] * 5)
+
+    def test_cancel(self):
+        me = Player()
+        me.open()
+        me.pick("Give")
+        me.wait_screen()
+        me.game.press("b", 3, 12)               # nobody
+        me.wait_list()
+        self.assertEqual(me.choices(), MAIN)
+        me.pick("Give")
+        me.pick_mon(1)
+        me.wait_list()
+        me.pick("Sleep")
+        me.wait_list()
+        me.pick("Cancel")
+        me.wait_list()
+        self.assertEqual(me.choices(), MAIN)
+        self.assertEqual([me.get(me.mon(n), STATUS) for n in range(3)], [0] * 3)
+
+
+class PC(unittest.TestCase):
+    def test_all_four(self):
+        me = Player()
+        me.open()
+        me.pick("PC")
+        for name in ("Deposit", "Withdraw", "Move Pok", "Move items"):
+            me.pick(name)
+            me.wait_screen()
+            me.game.press("b", 3, 60)
+            me.game.press("down", 3, 20)        # Continue Box operations? No
+            me.game.press("a", 3, 60)
+            me.wait_list()
+            self.assertEqual(me.choices()[-1], "Back", name)
+        me.pick("Back")
+        me.close()
+
+    def test_not_in_the_distortion_world(self):
+        me = Player()
+        me.game.warp("MAP_HEADER_DISTORTION_WORLD_1F", 55, 55)
+        for _ in range(100):                    # Cynthia talks first
+            me.game.press("b", 3, 27)
+        me.open()
+        me.pick("PC")
+        self.assertIn("can't be reached", me.through())
+
+
+class LevelAll(unittest.TestCase):
+    def test_party_and_boxes(self):
+        me = Player()
+        me.set_party(me.make("BIDOOF", 5, HP=1), me.make("TAUROS", 20), me.make("SHINX", 5, IS_EGG=1),
+                     me.make("SHINX", 5, HP=0, RULES_MARK=DEAD), me.make("SHINX", 5, HP=0))
+        for n, (name, level, values) in enumerate((("GEODUDE", 3, {}), ("GEODUDE", 3, {"RULES_MARK": DEAD}),
+                                                   ("GEODUDE", 3, {"IS_EGG": 1}), ("GEODUDE", 50, {}),
+                                                   ("CATERPIE", 3, {}))):
+            me.store((0, 1, 31, 45, 539)[n], me.make(name, level, **values))
+        same = {n: me.game.read(me.boxed(n), BOX_MON) for n in (1, 2, 31, 45, 538)}
+        max_hp = me.get(me.mon(0), MAX_HP)
+        me.open()
+        me.pick("Level")
+        self.assertEqual(me.answer(False), "Raise 4 Pokemon in your party\nand PC to Lv. 14?")
+        self.assertEqual(me.get(me.mon(0), LEVEL), 5)
+        me.pick("Level")
+        me.answer(True)
+        self.assertIn("1 in the PC can evolve", me.through())
+        me.close()
+        self.assertEqual([me.get(me.mon(n), LEVEL) for n in range(5)], [14, 20, 5, 5, 14])
+        self.assertEqual(me.get(me.mon(0), HP), me.get(me.mon(0), MAX_HP) - max_hp + 1)
+        self.assertEqual([me.get(me.mon(n), HP) for n in (3, 4)], [0, 0], "nobody is brought back")
+        self.assertEqual([me.game.call("BoxPokemon_GetLevel", me.boxed(n)) for n in (0, 539)], [14, 14])
+        self.assertEqual({n: me.game.read(me.boxed(n), BOX_MON) for n in same}, same)
+        me.open()
+        me.pick("Level")
+        self.assertIn("already", me.through())
+        # It is in the save, also the boxes, and the original game reads it
+        me.game.press("b", 3, 12)
+        me.game.save()
+        original = Platinum(me.game.save_chip())
+        original.continue_game()
+        original.install_agent()
+        save = original.call("SaveData_Ptr")
+        party, boxes = original.call("SaveData_GetParty", save), original.call("SaveData_GetPCBoxes", save)
+        self.assertEqual(original.call("Pokemon_GetValue", original.call("Party_GetPokemonBySlotIndex", party, 0), LEVEL, 0), 14)
+        self.assertEqual(original.call("BoxPokemon_GetLevel", original.call("PCBoxes_GetBoxMonAt", boxes, 17, 29)), 14)
+
+    def test_full_boxes(self):
+        me = Player()
+        mon = me.make("BIDOOF", 3)
+        for n in range(540):
+            me.store(n, mon)
+        me.set_party(mon, mon)
+        me.open()
+        me.pick("Level")
+        start = me.game.frames
+        self.assertIn("Raise 542", me.answer(True))      # with two of the party
+        me.message()
+        self.assertLess(me.game.frames - start, 1200, "20 seconds at most, with the questions")
+        me.through()
+        me.close()
+        self.assertEqual({me.game.call("BoxPokemon_GetLevel", me.boxed(n)) for n in range(0, 540, 7)}, {14})
+
+    def test_evolutions_are_offered(self):
+        me = Player()
+        me.set_party(me.make("CATERPIE", 3), me.make("CATERPIE", 3), me.make("CATERPIE", 3))
+        me.open()
+        me.pick("Level")
+        me.answer(True)
+        me.through()
+        self.assertEqual(me.answer(False), "CATERPIE can evolve into\nMETAPOD. Evolve it now?")
+        me.answer(True)
+        for want in ("BUTTERFREE", "METAPOD"):
+            for _ in range(400):
+                if me.message_open():
+                    break
+                me.game.press("a", 3, 13)
+            self.assertIn("into\n" + want, me.message())
+            if want == "BUTTERFREE":
+                me.answer(True)
+        me.answer(False)
+        me.close()
+        species = enum("species")
+        self.assertEqual([me.get(me.mon(n), SPECIES) for n in range(3)],
+                         [species["SPECIES_" + n] for n in ("CATERPIE", "BUTTERFREE", "CATERPIE")])
+
+
+    def test_night_falls_during_the_question(self):
+        me = Player()
+        table = self.times_of_day(me)
+        me.set_party(me.make("RIOLU", 5, FRIENDSHIP=255), me.make("TAUROS", 30))
+        me.game.write(table, bytes([1] * 24))       # always day
+        me.open()
+        me.pick("Level")
+        me.answer(True)
+        me.through()
+        self.assertEqual(me.message(), "RIOLU can evolve into\nLUCARIO. Evolve it now?")
+        me.game.write(table, bytes([3] * 24))       # always night
+        me.answer(True)
+        for _ in range(400):
+            if me.list_open():
+                break
+            me.game.press("a", 3, 13)
+        self.assertEqual(me.get(me.mon(0), SPECIES), enum("species")["SPECIES_LUCARIO"])
+        me.close()
+
+    def times_of_day(self, me):
+        """Where the game keeps which hour is morning, day or night"""
+        start = me.game.sym("TimeOfDayForHour")
+        for at in range(start, start + 64, 4):
+            table = me.game.u32(at)
+            if table >> 24 == 2 and me.game.read(table, 24) == bytes([4] * 4 + [0] * 6 + [1] * 7 + [2] * 3 + [3] * 4):
+                return table
+        raise ValueError("no table")
+
+
+def learnset(me, species, form=0):
+    me.game.write(GUEST + 0x800, b"\xff" * 128)
+    me.game.call("Pokemon_LoadLevelUpMovesOf", species, form, GUEST + 0x800)
+    out = []
+    for w in struct.unpack("<64H", me.game.read(GUEST + 0x800, 128)):
+        if w == 0xFFFF:
+            break
+        out.append((w >> 9, w & 511))
+    return out
+
+
+class Relearn(unittest.TestCase):
+    def test_moves_of_everyone(self):
+        """The list for every species, against its evolutions worked out from the other end"""
+        me = Player()
+        before = {}
+        for s in range(1, 494):
+            me.game.call("LoadSpeciesEvolutions", s, GUEST + 0x800)
+            for method, _, target in struct.iter_unpack("<3H", me.game.read(GUEST + 0x800, 42)):
+                if method:
+                    before[target] = s
+        names = {v: k for k, v in enum("species").items() if k.startswith("SPECIES_") and v < 494}
+        for s in range(1, 494):
+            mon = me.make(names[s][8:], 40)
+            me.game.write(GUEST + 0x800, mon)
+            known = [me.get(GUEST + 0x800, MOVE + n) for n in range(4)]
+            line = [s]
+            while line[-1] in before:
+                line.append(before[line[-1]])
+            me.game.write(GUEST + 0xA00, mon)
+            me.game.call(variables()["findOldMoves"], GUEST + 0xA00)
+            got = struct.unpack("<81H", me.game.read(variables()["oldMoves"], 162))
+            got = got[:got.index(0xFFFF)]
+            want = {m for x in line for level, m in learnset(me, x) if level <= 40} - set(known)
+            self.assertEqual((set(got), len(got)), (want, len(want)), names[s])
+
+    def test_teach(self):
+        me = Player()
+        me.set_party(me.make("SHINX", 5), me.make("LUXRAY", 40), me.make("CATERPIE", 3), me.make("STARLY", 30, IS_EGG=1))
+        me.open()
+        for slot in (2, 3):
+            me.pick("Relearn")
+            me.pick_mon(slot)
+            self.assertIn("no move", me.through())
+        before = [me.get(me.mon(1), MOVE + n) for n in range(4)]
+        me.pick("Relearn")
+        me.pick_mon(1)
+        me.game.run(200)
+        me.wait_screen()
+        for _ in range(60):
+            if me.list_open():
+                break
+            me.game.press("a", 3, 27)
+        after = [me.get(me.mon(1), MOVE + n) for n in range(4)]
+        self.assertEqual(sum(a != b for a, b in zip(after, before)), 1, (before, after))
+        self.assertTrue(set(after) - set(before) <= {m for s in (403, 404, 405) for _, m in learnset(me, s)})
+        me.close()
+
+
+class Evolve(unittest.TestCase):
+    def evolve(self, me, slot):
+        me.pick("Evolve")
+        me.pick_mon(slot)
+        for _ in range(400):
+            if me.list_open():
+                return
+            me.game.press("a", 3, 13)
+        raise TimeoutError("still evolving")
+
+    def test_evolve(self):
+        species, items = enum("species"), enum("items")
+        me = Player()
+        me.set_party(me.make("STARLY", 20), me.make("STARLY", 5), me.make("ONIX", 30, ITEM=items["ITEM_METAL_COAT"]),
+                     me.make("NINCADA", 25), me.make("STARLY", 40, RULES_MARK=DEAD))
+        me.open()
+        for slot in (1, 4):
+            me.pick("Evolve")
+            me.pick_mon(slot)
+            self.assertIn("can't evolve", me.through())
+        for slot, want in ((0, "STARAVIA"), (2, "STEELIX"), (3, "NINJASK")):
+            self.evolve(me, slot)
+            self.assertEqual(me.get(me.mon(slot), SPECIES), species["SPECIES_" + want])
+        self.assertEqual(me.get(me.mon(2), ITEM), 0, "the Metal Coat is used up")
+        self.assertEqual((me.count(), me.get(me.mon(5), SPECIES)), (6, species["SPECIES_SHEDINJA"]))
+        me.close()
+
+    def test_stopped_with_b(self):
+        me = Player()
+        me.set_party(me.make("STARLY", 20))
+        me.open()
+        me.pick("Evolve")
+        me.pick_mon(0)
+        for _ in range(400):
+            if me.list_open():
+                break
+            me.game.press("b", 3, 9)
+        self.assertEqual(me.get(me.mon(0), SPECIES), enum("species")["SPECIES_STARLY"])
+
+
+class Vanilla(unittest.TestCase):
+    """The rest of the game stays as it is"""
+
+    def test_what_it_changes(self):
+        lines = [x for x in LinkedPlatinum({"Vanilla.Menu": 1}).changes().splitlines() if "feature 6 changes" in x]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(LinkedPlatinum({"Vanilla.Menu": 0}).changes(), "")
+
+    def play(self, settings):
+        """Buttons at random, by the count of the game's own frames: with any of our
+        features on, one of those takes longer now and then"""
+        game = ready_to_travel(1, LinkedPlatinum(settings))
+        game.remove_agent()
+        r, keys = random.Random(5), []
+        for _ in range(200):
+            keys += [r.choice(("left", "right", "up", "down", "a", "b", "x", "y"))] * r.randrange(2, 20) + [0] * r.randrange(8)
+        count = game.sym("gSystem") + 0x2C
+        start, seen = game.u32(count), []
+        while (now := game.u32(count) - start) < len(keys):
+            game.frame(keys[now])
+            if now % 50 == 0:
+                seen.append((now, game.rng(), game.save_body(), game.location()))
+        return seen
+
+    def test_unused_it_changes_nothing(self):
+        other = {"Vanilla.Multiplayer": 1}      # so that the core is there in both
+        self.assertTrue(self.play({**other, "Vanilla.Menu": 1}) == self.play(other))
+
+    def test_writes_stay_in_our_block(self):
+        me = Player()
+        me.game.record_writes()
+        me.open()
+        me.pick("Infinite")
+        me.game.run(60)
+        for w in me.game.writes():
+            self.assertTrue(w.name == "" and w.feature != 6 or BLOCK <= w.addr < BLOCK_END, w)
+        self.assertEqual(me.game.refused_writes, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
