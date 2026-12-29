@@ -52,6 +52,8 @@ set(SOURCES_QT_SDL
     vanilla/Link.cpp
     vanilla/Features.cpp
     vanilla/Multiplayer.cpp
+    vanilla/Rules.cpp
+    vanilla/RulesPokemon.cpp
     VanillaHost.cpp
     CameraManager.cpp
     AboutDialog.cpp

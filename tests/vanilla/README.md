@@ -59,3 +59,8 @@ wrote into the game.
 `test_linked.py` tests all this and the link itself, in about a minute:
 
     cd tests/vanilla && python3 -m unittest -v test_linked
+
+`test_rules.py` plays the soul link rules. It takes about 15 minutes, so give it a
+class or a test, or run several at once:
+
+    python3 -m unittest -v test_rules.Deaths

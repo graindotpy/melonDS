@@ -1,0 +1,658 @@
+/*
+    Copyright 2016-2026 melonDS team
+
+    This file is part of melonDS.
+
+    melonDS is free software: you can redistribute it and/or modify it under
+    the terms of the GNU General Public License as published by the Free
+    Software Foundation, either version 3 of the License, or (at your option)
+    any later version.
+
+    melonDS is distributed in the hope that it will be useful, but WITHOUT ANY
+    WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+    FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License along
+    with melonDS. If not, see http://www.gnu.org/licenses/.
+*/
+
+// The soul link rules. The game's half keeps this player's own record and
+// carries out what we order; here the two records are compared.
+//
+// Everything follows from the two games' present states, never from news about
+// a change: whatever happened while the players weren't connected, or while one
+// of them went back to an older save, is put right as soon as they are.
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <deque>
+#include <map>
+
+#include "Features.h"
+#include "RulesPokemon.h"
+#include "blobs/rules.h"
+
+namespace Vanilla
+{
+
+namespace
+{
+
+static_assert(sizeof(RulesSave) == RULES_SAVE_SIZE, "both halves must agree");
+
+constexpr u32 kSaveData = 0x021C0794;       // SaveData*
+constexpr u32 kLookMs = 500;                // between two looks at the party and the boxes
+constexpr u32 kBusyMs = 2000;               // in a battle, a menu, or at the PC
+constexpr u32 kSplitMs = 10000;             // how long a pair is apart before we say so
+constexpr u32 kReminderMs = 600000;
+constexpr u32 kShowMs = 2400;               // a line on the screen is gone after 2.5 s,
+constexpr u32 kResendMs = 3000;             // if they still don't have what we sent
+constexpr int kShowTimes = 2;               // which is short for a whole sentence
+constexpr u32 kNameMs = 3000;               // to wait for the name of an area
+constexpr size_t kMaxNamed = 3;             // pairs in one line
+
+constexpr const char* kWarnSplit = "Vanilla.RulesWarnSplit";
+constexpr const char* kNewFriend = "Vanilla.RulesNewFriend";
+
+using Keys = std::array<u8, RULES_KEY_BYTES>;     // a bit for each RulesKey
+bool Has(const u8* bits, int n) { return bits[n >> 3] >> (n & 7) & 1; }
+void Add(u8* bits, int n) { bits[n >> 3] |= (u8)(1 << (n & 7)); }
+
+// What a player tells the other one: this, and then a KeyName for each key they have
+constexpr u32 kMagic = 0x31524C53;          // "SLR1". The number changes with the layout
+enum { kArmed = 1, kBound = 2, kBusy = 4 };
+struct State
+{
+    u32 magic;
+    u32 heard;                      // Hash of the last one that we got from them, 0 if none
+    u32 trainer, friend_;
+    u8 flags, names, unused[2];
+    Keys party, box, dead;          // living in the party, living in a box, dead
+    u8 used[RULES_BYTES], failed[RULES_BYTES], lost[RULES_BYTES];
+    u8 unused2[2];
+
+    bool Lives(int key) const { return Has(party.data(), key) || Has(box.data(), key); }
+    bool Failed(int key) const { return key < kKeyAreas && Has(failed, key); }
+    // Whatever is linked with this one dies
+    bool Gone(int key) const { return Has(dead.data(), key) || Failed(key); }
+};
+struct KeyName { u8 key; char name[10]; };
+
+// Of all but heard: that changes with every answer
+u32 Hash(const u8* data, size_t len)
+{
+    u32 h = 0x811C9DC5;
+    for (size_t i = offsetof(State, trainer); i < len; i++) h = (h ^ data[i]) * 0x01000193;
+    return h | 1;
+}
+
+
+constexpr u32 kMaxState = sizeof(State) + kKeyCount * sizeof(KeyName);
+static_assert(sizeof(KeyName) == 11 && kMaxState <= kMaxMessage, "it has to fit in one message");
+
+using Names = std::map<int, std::string>;
+
+std::string NameOr(const Names& names, int key, const char* other)
+{
+    const auto it = names.find(key);
+    return it == names.end() || it->second.empty() ? other : it->second;
+}
+
+class Rules : public Feature
+{
+public:
+    int Id() const override { return VP_ID_RULES; }
+    const char* Label() const override { return "Soul link rules"; }
+    const char* Key() const override { return "Vanilla.Rules"; }
+    const u8* Code() const override { return VanillaBlobs::rules; }
+    u32 CodeSize() const override { return sizeof(VanillaBlobs::rules); }
+    std::vector<Option> Options() const override
+    {
+        return {
+            {kWarnSplit, "Warn when a linked pair is split between party and PC", {}, 1},
+            {kNewFriend, "Link this save with a different friend", {}, 0},
+        };
+    }
+    // Going back would bring back the dead
+    bool BlocksSavestates(const Link&) const override { return true; }
+
+    void Reset(Context& c) override
+    {
+        const auto keep = std::move(areaNames);
+        *this = Rules();
+        areaNames = keep;       // the game's own, always the same
+        // 0, unless we come in the middle of a game
+        box = c.Mailbox();
+        seq = c.Read32(At(offsetof(RulesBox, orders)));
+        events = c.Read32(At(offsetof(RulesBox, events)));
+    }
+    void PeerJoined(Context&, int role) override { others.erase(role); resend = true; compared = false; }
+    void PeerLeft(Context&, int role) override { others.erase(role); compared = false; }
+    void Receive(Context& c, int role, const u8* data, u32 len) override;
+    void Frame(Context& c) override;
+
+private:
+    struct Friend
+    {
+        State state;
+        Names names;
+        u32 hash;
+    };
+    struct Line
+    {
+        std::string text;       // "{area}" stands for the name of the area
+        int area;
+        u32 since;
+        int shown;
+    };
+
+    bool Look(Context& c);
+    void SendState(Context& c);
+    void Compare(Context& c, bool looked);
+    enum class Relation { None, Bind, Switch, Waiting, Linked };
+    Relation RelationTo(Context& c, const State& f);
+    void GiveOrders(Context& c, const State* theirs, Relation relation);
+    void Tell(Context& c, const Friend& theirs);
+    void WarnSplit(Context& c, const Friend& theirs);
+    void Events(Context& c);
+    void Event(Context& c, const RulesEvent& e);
+    void Say(Context& c, const std::string& text, int area = 0);
+    void SayOnce(Context& c, const std::string& text);
+    void ShowLines(Context& c);
+    void AreaNames(Context& c);
+
+    u32 At(u32 offset) const { return box + offset; }
+    std::string NameOf(u32 pid) const;
+
+    u32 box = 0;                // RulesBox
+    bool toldBadSave = false;
+
+    // us
+    bool known = false;         // own and mons are complete
+    State own = {};
+    Names names;
+    std::vector<SavedPokemon> mons;
+    Keys died = {};             // of own.dead, those that the save's record has
+    bool switched = false;
+    u32 lookedAt = 0, changes = 0, freeFrames = 0, lastFree = 0;
+    bool allDead = false;
+    std::vector<u8> sent;
+    bool resend = true;
+    u32 sentAt = 0;
+
+    // them, by role. Only what came since they were last connected
+    std::map<int, Friend> others;
+    bool compared = false;      // before is about these same two
+    State before = {}, ownBefore = {};
+    std::string said;           // the last SayOnce
+
+    u32 seq = 0;                // of the orders we last gave
+
+    std::map<int, u32> splitSince;
+    std::map<int, u32> splitTold;
+
+    u32 events = 0;
+    std::vector<u32> toldArea;      // areas whose encounter we have said is over
+    Keys toldLinked = {}, toldGone = {};
+    std::deque<Line> lines;
+    u32 nextShow = 0;
+    std::map<int, std::string> areaNames;
+};
+
+void Rules::Frame(Context& c)
+{
+    const u32 ready = c.Read32(At(offsetof(RulesBox, ready)));
+    if (ready == RULES_BAD_SAVE && !toldBadSave)
+    {
+        toldBadSave = true;
+        Say(c, "Soul link: the record in this save is damaged or from another version, so the rules are off.");
+    }
+    Events(c);
+    if (ready == RULES_READY)
+    {
+        const u32 now = c.NowMs();
+        bool looked = false;
+        const u32 frames = c.Read32(At(offsetof(RulesBox, freeFrames)));
+        if (frames != freeFrames)
+        {
+            freeFrames = frames;
+            lastFree = now;
+            const u32 count = c.Read32(At(offsetof(RulesBox, changes)));
+            if (!known || count != changes || now - lookedAt >= kLookMs)
+            {
+                looked = Look(c);
+                lookedAt = now;
+                changes = count;
+            }
+        }
+        if (known)
+        {
+            const u8 flags = now - lastFree > kBusyMs ? kBusy : 0;
+            own.flags = (own.flags & ~kBusy) | flags;
+            SendState(c);
+            Compare(c, looked);
+        }
+        AreaNames(c);
+    }
+    ShowLines(c);
+}
+
+// ---- what we have ----
+
+// Only after a frame in which the game's half found that nobody is at work on
+// any of this
+bool Rules::Look(Context& c)
+{
+    RulesSave save;
+    const u32 at = c.Read32(kSaveData);
+    if (!c.Read(at + RULES_SAVE_OFFSET, &save, sizeof(save)) || save.magic != RULES_SAVE_MAGIC) return false;
+
+    State s = {};
+    std::vector<SavedPokemon> now;
+    s.magic = kMagic;
+    s.friend_ = (save.flags & RULES_BOUND) ? save.friend_ : 0;
+    if (!ReadPokemon(c, s.friend_, now, s.trainer)) return false;
+    s.flags = ((save.flags & RULES_ARMED) ? kArmed : 0) | ((save.flags & RULES_BOUND) ? kBound : 0);
+    memcpy(s.used, save.used, RULES_BYTES);
+    memcpy(s.failed, save.failed, RULES_BYTES);
+    memcpy(s.lost, save.lost, RULES_BYTES);
+    static_assert(sizeof(save.died) == sizeof(s.dead));
+    memcpy(s.dead.data(), save.died, sizeof(save.died));
+    died = s.dead;
+    switched = save.flags & RULES_SWITCHED;
+
+    names.clear();
+    bool living = false, livingInBox = false, any = false;
+    for (const SavedPokemon& p : now)
+    {
+        const bool inParty = p.box < 0, alive = !p.dead && !p.egg;
+        any |= inParty && !p.egg;
+        living |= inParty && alive;
+        livingInBox |= !inParty && alive;
+        if (!p.key) continue;
+        Add(p.dead ? s.dead.data() : inParty ? s.party.data() : s.box.data(), p.key);
+        if (!p.dead || !names.count(p.key)) names[p.key] = p.name;
+    }
+    mons = std::move(now);
+    own = s;
+    known = true;
+
+    const bool dead = any && !living;
+    if (dead && !allDead)
+        Say(c, livingInBox ? "Soul link: every Pokemon in your party is dead. Take living ones from a PC before you go on."
+            : "Soul link: every Pokemon in your party and your PC is dead.");
+    allDead = dead;
+    return true;
+}
+
+void Rules::SendState(Context& c)
+{
+    if (!c.Linked()) return;
+    const Friend* to = others.size() == 1 ? &others.begin()->second : nullptr;
+    State s = own;
+    s.heard = to ? to->hash : 0;
+    s.names = (u8)names.size();
+    std::vector<u8> out(sizeof(s) + names.size() * sizeof(KeyName));
+    memcpy(out.data(), &s, sizeof(s));
+    u8* p = out.data() + sizeof(s);
+    for (const auto& [key, name] : names)
+    {
+        KeyName n = {(u8)key, {}};
+        memcpy(n.name, name.data(), std::min(name.size(), sizeof(n.name)));
+        memcpy(p, &n, sizeof(n));
+        p += sizeof(n);
+    }
+    // They may have missed the last one while the connection was away
+    const bool missed = (!to || to->state.heard != Hash(sent.data(), sent.size())) && c.NowMs() - sentAt >= kResendMs;
+    if ((resend || missed || out != sent) && c.Send(out.data(), (u32)out.size()))
+    {
+        sent = std::move(out);
+        sentAt = c.NowMs();
+        resend = false;
+    }
+}
+
+void Rules::Receive(Context& c, int role, const u8* data, u32 len)
+{
+    Friend f;
+    if (len < sizeof(State)) return;
+    memcpy(&f.state, data, sizeof(State));
+    if (f.state.magic != kMagic || len != sizeof(State) + f.state.names * sizeof(KeyName))
+    {
+        c.Log("rules: ignored a message from player " + std::to_string(role));
+        return;
+    }
+    for (u32 i = 0; i < f.state.names; i++)
+    {
+        KeyName n;
+        memcpy(&n, data + sizeof(State) + i * sizeof(n), sizeof(n));
+        std::string name;
+        for (char ch : n.name)
+        {
+            if (ch < ' ' || ch > '~') break;
+            name += ch;
+        }
+        if (n.key < kKeyCount) f.names[n.key] = name;
+    }
+    f.hash = Hash(data, len);
+    others[role] = std::move(f);
+}
+
+// ---- both of us ----
+
+// Pokemon die for the friend's only once both saves name each other
+Rules::Relation Rules::RelationTo(Context& c, const State& f)
+{
+    if (!(own.flags & kArmed) || !(f.flags & kArmed)) return Relation::Waiting;     // one has no Poke Balls yet
+    if (f.trainer == own.trainer)
+    {
+        SayOnce(c, "Soul link: your friend plays a copy of your own save, so the rules can't link you.");
+        return Relation::None;
+    }
+    const bool bound = own.flags & kBound, theirsBound = f.flags & kBound;
+    if (bound && own.friend_ != f.trainer)
+    {
+        // The setting is good for one new friend. Then it has to be off once
+        if (c.Setting(kNewFriend) && !switched) return Relation::Switch;
+        SayOnce(c, "Soul link: this save is linked with another friend's save, so the rules wait.");
+        return Relation::None;
+    }
+    if (theirsBound && f.friend_ != own.trainer)
+    {
+        SayOnce(c, "Soul link: your friend's save is linked with another player's, so the rules wait.");
+        return Relation::None;
+    }
+    if (!bound) return Relation::Bind;
+    return theirsBound ? Relation::Linked : Relation::Waiting;
+}
+
+// looked: own is as the game has it right now
+void Rules::Compare(Context& c, bool looked)
+{
+    const std::vector<Peer> peers = c.Peers();
+    const auto it = peers.size() == 1 ? others.find(peers[0].role) : others.end();
+    Relation relation = Relation::None;
+    if (peers.size() > 1)
+        SayOnce(c, "Soul link: the rules are for two players, so they wait until only two are here.");
+    else if (it != others.end())
+        relation = RelationTo(c, it->second.state);
+
+    if (looked) GiveOrders(c, it != others.end() ? &it->second.state : nullptr, relation);
+    if (relation != Relation::Linked)
+    {
+        compared = false;
+        splitSince.clear();
+        return;
+    }
+    Tell(c, it->second);
+    if (c.Setting(kWarnSplit)) WarnSplit(c, it->second);
+}
+
+void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
+{
+    if (seq != c.Read32(At(offsetof(RulesBox, done)))) return;      // it's still busy with the last ones
+
+    RulesOrders o = {};
+    bool any = false;
+    // What the record lacks, with a friend or without one
+    for (const SavedPokemon& p : mons)
+    {
+        if (!p.key) continue;
+        if (p.dead && !Has(died.data(), p.key))
+        {
+            Add(o.died, p.key);
+            any = true;
+        }
+        // Caught while the rules were off
+        if (p.key < kKeyAreas && p.otid == own.trainer && !Has(own.used, p.key))
+        {
+            Add(o.used, p.key);
+            any = true;
+        }
+    }
+    if (switched && !c.Setting(kNewFriend))
+    {
+        o.switched = 2;
+        any = true;
+    }
+    if (relation == Relation::Bind || relation == Relation::Switch)
+    {
+        o.bind = o.setLost = 1;         // and forget what another friend lost
+        o.friend_ = theirs->trainer;
+        if (relation == Relation::Switch) o.switched = 1;
+        any = true;
+    }
+    if (relation == Relation::Linked)
+    {
+        const State& f = *theirs;
+        o.setLost = 1;
+        for (int area = 1; area < RULES_AREAS; area++)
+        {
+            // Lost for them. It stays so if they went back to an older save,
+            // unless the one they had from there is alive again
+            const bool lost = f.Gone(area) || (Has(own.lost, area) && !f.Lives(area));
+            if (lost) Add(o.lost, area);
+            any |= lost != Has(own.lost, area);
+            // The same for us: they know that we lost it
+            if (Has(f.lost, area) && !Has(own.used, area) && !own.Lives(area) && !own.Gone(area) && !f.Lives(area))
+            {
+                Add(o.failed, area);
+                any = true;
+            }
+        }
+        for (const SavedPokemon& p : mons)
+        {
+            if (!p.key || p.dead || p.egg || o.kills == RULES_KILLS) continue;
+            // The second: both of a pair are ours, after a trade
+            if (!f.Gone(p.key) && !Has(own.dead.data(), p.key)) continue;
+            o.kill[o.kills++] = {p.pid, p.otid};
+            any = true;
+        }
+    }
+    if (!any) return;
+
+    const u32 at = At(offsetof(RulesBox, orders));
+    if (!c.Write(at + 4, (const u8*)&o + 4, sizeof(o) - 4)) return;
+    c.Write32(at, ++seq);
+}
+
+std::string Rules::NameOf(u32 pid) const
+{
+    for (const SavedPokemon& p : mons) if (p.pid == pid && !p.name.empty()) return p.name;
+    return "A Pokemon";
+}
+
+void Rules::Tell(Context& c, const Friend& theirs)
+{
+    const State& f = theirs.state;
+    if (!compared)
+    {
+        SayOnce(c, "Soul link: you and your friend are linked.");
+        before = f;
+        ownBefore = own;
+        compared = true;
+        for (int key = 1; key < kKeyCount; key++) if (own.Lives(key) && f.Lives(key)) Add(toldLinked.data(), key);
+        return;
+    }
+    for (int key = 1; key < kKeyCount; key++)
+    {
+        const int area = key < kKeyAreas ? key : 0;
+        const std::string from = area ? " ({area})" : "";
+        if (own.Lives(key) && f.Lives(key) && !(ownBefore.Lives(key) && before.Lives(key))
+            && !Has(toldLinked.data(), key) && !own.Gone(key) && !f.Gone(key))
+        {
+            Add(toldLinked.data(), key);
+            Say(c, "Soul link: your " + NameOr(names, key, "Pokemon") + " and your friend's "
+                + NameOr(theirs.names, key, "Pokemon") + " are linked now" + from + ".", area);
+        }
+        if (Has(f.dead.data(), key) && !Has(before.dead.data(), key))
+        {
+            if (Has(own.dead.data(), key)) continue;
+            if (own.Lives(key)) Add(toldGone.data(), key);
+            Say(c, "Soul link: your friend's " + NameOr(theirs.names, key, "Pokemon") + " died"
+                + (own.Lives(key) ? ", and your " + NameOr(names, key, "Pokemon") + " with it" : "") + from + ".", area);
+        }
+        else if (f.Failed(key) && !before.Failed(key) && !own.Gone(key))
+        {
+            if (own.Lives(key)) Add(toldGone.data(), key);
+            Say(c, own.Lives(key) ? "Soul link: your friend caught nothing in {area}, so your "
+                + NameOr(names, key, "Pokemon") + " is lost too."
+                : std::string("Soul link: your friend caught nothing in {area}, so it's lost for both of you."), area);
+        }
+    }
+    before = f;
+    ownBefore = own;
+}
+
+void Rules::WarnSplit(Context& c, const Friend& theirs)
+{
+    const State& f = theirs.state;
+    const u32 now = c.NowMs();
+    // Whoever is at the PC may be about to put it right
+    const bool certain = !(own.flags & kBusy) && !(f.flags & kBusy);
+    std::vector<int> tell;
+    size_t split = 0;
+    for (int key = 1; key < kKeyCount; key++)
+    {
+        const bool ours = Has(own.party.data(), key);
+        if (!own.Lives(key) || !f.Lives(key) || own.Gone(key) || f.Gone(key) || ours == Has(f.party.data(), key))
+        {
+            splitSince.erase(key);
+            splitTold.erase(key);
+            continue;
+        }
+        if (!certain || !splitSince.count(key)) splitSince[key] = now;
+        if (now - splitSince[key] < kSplitMs) continue;
+        split++;
+        if (!splitTold.count(key) || now - splitTold[key] >= kReminderMs) tell.push_back(key);
+    }
+    if (tell.empty()) return;
+
+    const auto place = [](bool party) { return std::string(party ? "party" : "PC"); };
+    std::string text;
+    if (tell.size() == 1)
+    {
+        const bool ours = Has(own.party.data(), tell[0]);
+        text = "Soul link: " + NameOr(names, tell[0], "a Pokemon") + " is in your " + place(ours) + ", but its partner "
+            + NameOr(theirs.names, tell[0], "") + " is in your friend's " + place(!ours) + ".";
+    }
+    else
+    {
+        text = "Soul link: " + std::to_string(tell.size()) + " pairs are split: ";
+        for (size_t n = 0; n < std::min(tell.size(), kMaxNamed); n++)
+        {
+            const bool ours = Has(own.party.data(), tell[n]);
+            text += (n ? ", your " : "your ") + NameOr(names, tell[n], "Pokemon") + " (" + place(ours) + ") and your friend's "
+                + NameOr(theirs.names, tell[n], "Pokemon") + " (" + place(!ours) + ")";
+        }
+        if (tell.size() > kMaxNamed) text += " and " + std::to_string(tell.size() - kMaxNamed) + " more";
+        text += ".";
+    }
+    for (int key : tell) splitTold[key] = now;
+    Say(c, text);
+}
+
+// ---- what the player sees ----
+
+void Rules::Events(Context& c)
+{
+    const u32 count = c.Read32(At(offsetof(RulesBox, events)));
+    if (count - events > RULES_EVENTS) events = count - RULES_EVENTS;
+    for (; events != count; events++)
+    {
+        RulesEvent e;
+        c.Read(At(offsetof(RulesBox, event) + events % RULES_EVENTS * sizeof(e)), &e, sizeof(e));
+        Event(c, e);
+    }
+}
+
+void Rules::Event(Context& c, const RulesEvent& e)
+{
+    c.Log("rules: event " + std::to_string(e.type) + ", area " + std::to_string(e.area) + ", " + std::to_string(e.value));
+    switch (e.type)
+    {
+    case RULES_EV_BATTLE:
+        if (e.value == RULES_ENCOUNTER) Say(c, "Soul link: this is your encounter for {area}.", e.area);
+        if (e.value != RULES_USED && e.value != RULES_LOST) break;
+        // Once is enough: the game itself says it to those who try a ball
+        if (std::find(toldArea.begin(), toldArea.end(), e.area) != toldArea.end()) break;
+        toldArea.push_back(e.area);
+        Say(c, e.value == RULES_USED ? "Soul link: you already had your encounter in {area}."
+            : "Soul link: {area} is lost for you and your friend.", e.area);
+        break;
+    case RULES_EV_FAILED:
+        Say(c, "Soul link: no catch, so {area} is lost for you and your friend.", e.area);
+        break;
+    case RULES_EV_FAINTED:
+        Say(c, "Soul link: " + NameOf(e.pid) + " died.");
+        break;
+    case RULES_EV_KILLED:
+        for (const SavedPokemon& p : mons)
+        {
+            if (p.pid != e.pid || Has(toldGone.data(), p.key)) continue;
+            Add(toldGone.data(), p.key);
+            Say(c, "Soul link: your " + p.name + " is dead, because your friend lost its partner.");
+        }
+        break;
+    case RULES_EV_BURIED:
+        Say(c, "Soul link: " + NameOf(e.pid) + " is in PC box " + std::to_string(e.value + 1) + " now.");
+        break;
+    case RULES_EV_REFUSED:
+        Say(c, "Soul link: no catching in {area} any more.", e.area);
+        break;
+    }
+}
+
+void Rules::Say(Context& c, const std::string& text, int area)
+{
+    for (const Line& line : lines) if (line.text == text && line.area == area) return;
+    lines.push_back({text, area, c.NowMs(), 0});
+}
+
+void Rules::SayOnce(Context& c, const std::string& text)
+{
+    if (said != text) Say(c, text);
+    said = text;
+}
+
+void Rules::ShowLines(Context& c)
+{
+    const u32 now = c.NowMs();
+    if (lines.empty() || (nextShow && (int)(now - nextShow) < 0)) return;
+    Line& line = lines.front();
+    std::string text = line.text;
+    const size_t at = text.find("{area}");
+    if (at != std::string::npos)
+    {
+        const auto name = areaNames.find(line.area);
+        if (name == areaNames.end() && now - line.since < kNameMs) return;
+        text.replace(at, 6, name == areaNames.end() ? "this area" : name->second);
+    }
+    c.Show(text);
+    if (line.shown == 0) c.Log(text);
+    nextShow = (now + kShowMs) | 1;
+    if (++line.shown >= kShowTimes) lines.pop_front();
+}
+
+// The game reads them for us, from its own text
+void Rules::AreaNames(Context& c)
+{
+    const int have = (int)c.Read32(At(offsetof(RulesBox, nameOf)));
+    if (have > 0 && have < RULES_AREAS && !areaNames.count(have))
+    {
+        u8 text[RULES_NAME * 2];
+        c.Read(At(offsetof(RulesBox, name)), text, sizeof(text));
+        areaNames[have] = FromGameText(text, RULES_NAME);
+    }
+    int want = (int)c.Read32(At(offsetof(RulesBox, area)));
+    for (const Line& line : lines) if (line.area && !areaNames.count(line.area)) want = line.area;
+    if (want <= 0 || want >= RULES_AREAS || areaNames.count(want)) return;
+    if ((int)c.Read32(At(offsetof(RulesBox, nameWanted))) != want) c.Write32(At(offsetof(RulesBox, nameWanted)), (u32)want);
+}
+
+}
+
+std::unique_ptr<Feature> MakeRules() { return std::make_unique<Rules>(); }
+
+}
