@@ -46,6 +46,9 @@ set(SOURCES_QT_SDL
     SaveManager.cpp
     SoulLinkAreas.cpp
     SoulLinkAreasFile.cpp
+    SoulLinkPC.cpp
+    SoulLinkPCGame.cpp
+    SoulLinkPCHost.cpp
     CameraManager.cpp
     AboutDialog.cpp
     AboutDialog.h
