@@ -187,8 +187,6 @@ class StayingConnected(SoulLinkTest):
         time.sleep(0.5)
         self.assertGreater(host.fps(), 90)
 
-    @known_gap("opening the menu pauses the game, and the friend loses you",
-               "the guest's game lost the host")
     def test_menu_does_not_drop_the_friend(self):
         host, guest = self.connect()
         host.cmd("menukey")
