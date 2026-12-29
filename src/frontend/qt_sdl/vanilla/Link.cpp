@@ -228,6 +228,7 @@ bool Link::Apply(const Settings& get)
     running = false;
     bootsSeen = 0;
     helloDue = true;
+    compareDue = true;
     if (!isGame) return false;
 
     u32 want = 0;
@@ -564,7 +565,8 @@ void Link::Compare(int role)
 {
     const RemotePeer& peer = peers[role];
     std::string text;
-    if (!running || !peer.original) return;
+    // Without any feature on, there is nothing to wait for
+    if (!(running || (gameOpen && !active)) || !peer.original || (!active && !peer.features)) return;
     if (peer.build != build)
         text = "The other player has a different melonDS version, so nothing is shared. Use the same one";
     else for (const auto& f : features)
@@ -643,7 +645,7 @@ void Link::Receive(NDS* nds, int role, const u8* data, u32 len)
 void Link::Service(NDS* nds, u32 newSession, int newRole)
 {
     if (!nds || !active) { if (running) { running = false; helloDue = true; } }
-    if (gameOpen != (nds && isGame)) { gameOpen = nds && isGame; helloDue = true; }
+    if (gameOpen != (nds && isGame)) { gameOpen = nds && isGame; helloDue = true; compareDue = true; }
     NDS* game = running ? nds : nullptr;
 
     if (newSession != session || newRole != myRole)
@@ -657,6 +659,8 @@ void Link::Service(NDS* nds, u32 newSession, int newRole)
         helloDue = true;
     }
     if (!myRole) return;
+    if (compareDue && gameOpen && !active) for (const auto& [role, peer] : peers) Compare(role);
+    compareDue = false;
 
     const u32 now = host.NowMs();
     std::vector<int> gone;

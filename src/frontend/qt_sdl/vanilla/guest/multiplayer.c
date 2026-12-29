@@ -255,9 +255,10 @@ static void follow(Ghost* g, const MpPlayer* p)
     if (s->flags & MP_HIDDEN) st |= ST_HIDE;
     o[STATUS] = st;
     SetOnBridge(o, (s->flags & MP_BRIDGE) != 0);
-    if ((int)o[X] != s->x || (int)o[Z] != s->z)
+    if ((int)o[X] != s->x || (int)o[Y] != s->y || (int)o[Z] != s->z)
     {
-        // on their way, so the next step should be here any moment
+        // on their way, so the next step should be here any moment. The height
+        // alone changes when they jump ashore
         if (g->wrong++ < SETTLE) return;
         SetPosDir(o, s->x, s->y, s->z, s->dir & 3);
     }
