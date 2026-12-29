@@ -24,6 +24,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QByteArray>
+#include <QImage>
 #include <QMetaObject>
 #include <QStringList>
 #include <QWidget>
@@ -154,6 +155,21 @@ static QString runCommand(const QStringList& a)
         }
         SDL_JoystickSetVirtualButton(pad, a[1].toInt(), a[2] == "1" ? SDL_PRESSED : SDL_RELEASED);
         return "ok";
+    }
+    if (cmd == "shot" && a.size() == 2)
+    {
+        // both screens, as the software renderer has them
+        void *top, *bottom;
+        if (!inst->getNDS()->GPU.GetFramebuffers(&top, &bottom)) return "ERR no picture";
+        QImage image(256, 384, QImage::Format_RGB32);
+        memcpy(image.scanLine(0), top, 256 * 192 * 4);
+        memcpy(image.scanLine(192), bottom, 256 * 192 * 4);
+        return image.save(a[1]) ? "ok" : "ERR not saved";
+    }
+    if (cmd == "changes")
+    {
+        // what our features changed in the original Platinum
+        return QString::fromStdString(inst->getVanilla().link.ChangesAsText()).replace('\n', '|');
     }
     if (cmd == "gameinput") return QString::number(0x3FF & ~inst->getNDS()->KeyInput, 16);
     if (cmd == "activate" && a.size() >= 2)

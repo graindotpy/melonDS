@@ -1,0 +1,62 @@
+# Features for the original Platinum
+
+These add things to the unmodified US Rev 1 game while it runs. The game file is
+never written to. When it is opened, the copy in the emulator's memory gets a few
+redirected calls, and our own code goes into memory the game never uses. With
+every feature off, or any other game, nothing is touched.
+
+Each feature has two halves:
+
+- **In the game**: `guest/<name>.c`, ARM code that the game calls. See `guest/vp.h`.
+- **In the emulator**: a `Vanilla::Feature` (`Feature.h`), which exchanges a
+  struct with the other half and talks to the other player.
+
+`Link` runs them. It knows nothing of Qt, sockets or files, so a test can use it
+with only the core: give it a `Vanilla::Host` and call `Open`, `Restarted`,
+`Frame`, and `Service` and `Receive` for the link. `VanillaHost` is the one the
+emulator uses.
+
+## Adding a feature
+
+1. `guest/<name>.c`. The names, IDs and memory blocks are set in `vp.h`.
+
+       #include "vp.h"
+       #include "rules.h"                      // the shared struct, used by both halves
+       static RulesBox box VP_SECTION(".vpshared");
+
+       static int myFunction(void* mon) { ... return ((int (*)(void*))VP_FN(0x02012345))(mon); }
+       VP_CALL(0x02054321, VP_STATIC, 0x02012345, myFunction);     // or an overlay's number
+
+       static void frame(void) { ... }
+       VP_FEATURE(VP_ID_RULES, &box, sizeof(box), 0, frame, 0);
+
+   Data must be zeroed or `const`. All of it is zeroed again whenever the game
+   starts, also after L+R+Start+Select, and then `boot` is called.
+   Extra files are named `<name>_something.c`.
+2. `python3 guest/build.py <name>` writes `blobs/<name>.h`. Commit both. It needs
+   `gcc-arm-none-eabi`. `--check` tells whether they still match.
+3. `<Name>.cpp` with the `Feature`, a line in `Features.cpp`, and the file in
+   `../CMakeLists.txt`. The switch and options show up in the menu by themselves.
+
+## Rules
+
+- Stay in your own block. The emulator half can't write anywhere else, except to
+  places named in `GameWrites()`, with `Context::WriteGame`.
+- Change as little of the game as possible, always through `VP_CALL` and the
+  other hooks. They are checked against the ROM, listed in the log, and applied
+  whenever the game loads the overlay. Not below `0x02004000`, which the DS menu
+  checks. Two features can't change the same place.
+- A feature that is off, or has nothing to do, leaves the game exactly as it was.
+  Don't call the game's random number functions, and don't touch the save data
+  unless that is what the feature is for.
+- Characters added to the overworld need a local ID from `VP_LOCALID_FIRST` to
+  `VP_LOCALID_LAST`. They are kept out of the save file then.
+- Don't commit anything taken from the game, such as code, text or pictures.
+  Addresses and names from pret/pokeplatinum are fine.
+
+## Talking to the other player
+
+`Context::Send` goes to every player with the same feature on and the same build.
+Messages arrive in order. `PeerJoined` comes when a player appears, when their
+game restarts and when anything was lost, so send the full state from there and
+only changes after that. Keep a message under `kMaxMessage` bytes.

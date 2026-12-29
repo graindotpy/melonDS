@@ -30,6 +30,7 @@
 #include "Window.h"
 #include "Config.h"
 #include "SaveManager.h"
+#include "VanillaHost.h"
 
 #include "LocalAPIServer.h"
 #include "PerfMonitor.h"
@@ -183,6 +184,11 @@ public:
 
     // The inserted game was patched for a two-player soul link run
     bool isSoulLinkGame();
+    // The original Platinum with our features added while it runs (vanilla/)
+    VanillaHost& getVanilla() { return *vanilla; }
+    // Going back in this game would undo things on one player's side only
+    bool blocksSavestates() { return isSoulLinkGame() || vanilla->link.BlocksSavestates(); }
+    std::string getSavePath() { return ndsSave ? ndsSave->GetPath() : ""; }
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
 
     void touchScreen(int x, int y);
@@ -323,6 +329,7 @@ private:
     // HACK
 public:
     std::unique_ptr<SaveManager> ndsSave;
+    std::unique_ptr<VanillaHost> vanilla;
     std::unique_ptr<SaveManager> gbaSave;
     std::unique_ptr<SaveManager> firmwareSave;
 

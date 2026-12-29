@@ -49,6 +49,9 @@ set(SOURCES_QT_SDL
     SoulLinkPC.cpp
     SoulLinkPCGame.cpp
     SoulLinkPCHost.cpp
+    vanilla/Link.cpp
+    vanilla/Features.cpp
+    VanillaHost.cpp
     CameraManager.cpp
     AboutDialog.cpp
     AboutDialog.h

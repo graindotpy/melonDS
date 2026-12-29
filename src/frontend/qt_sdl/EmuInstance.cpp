@@ -125,6 +125,8 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 
     mpAudioMode = globalCfg.GetInt("MP.AudioMode");
 
+    vanilla = std::make_unique<VanillaHost>(*this);
+
     nds = nullptr;
     //updateConsole();
 
@@ -756,7 +758,7 @@ bool EmuInstance::savestateExists(int slot)
 bool EmuInstance::loadState(const std::string& filename)
 {
     // going back on one side only could undo a death or a catch
-    if (isSoulLinkGame()) return false;
+    if (blocksSavestates()) return false;
 
     Platform::FileHandle* file = Platform::OpenFile(filename, Platform::FileMode::Read);
     if (file == nullptr)
@@ -814,6 +816,7 @@ bool EmuInstance::loadState(const std::string& filename)
     assert(backup == nullptr);
 
     savestateLoaded = true;
+    vanilla->link.StateLoaded(*nds);
 
     return true;
 }
@@ -861,7 +864,7 @@ bool EmuInstance::saveState(const std::string& filename)
 
 void EmuInstance::undoStateLoad()
 {
-    if (!savestateLoaded || !backupState || isSoulLinkGame()) return;
+    if (!savestateLoaded || !backupState || blocksSavestates()) return;
 
     // Rewind the backup state and put it in load mode
     backupState->Rewind(false);
@@ -870,6 +873,7 @@ void EmuInstance::undoStateLoad()
     // what do we do if it doesn't???
     // but it should work.
     nds->DoSavestate(backupState.get());
+    vanilla->link.StateLoaded(*nds);
 }
 
 bool EmuInstance::isSoulLinkGame()
@@ -1450,6 +1454,7 @@ void EmuInstance::reset()
 
     if (consoleType == 1) ejectGBACart();
 
+    vanilla->BeforeReset();
     nds->Reset();
     setBatteryLevels();
     setDateTime();
@@ -1502,6 +1507,7 @@ void EmuInstance::reset()
             nds->SetupDirectBoot(baseROMName);
         }
     }
+    vanilla->link.Restarted(*nds);
 
     nds->Start();
 }
@@ -1525,6 +1531,7 @@ bool EmuInstance::bootToMenu(QString& errorstr)
     }
 
     initFirmwareSaveManager();
+    vanilla->BeforeReset();
     nds->Reset();
     setBatteryLevels();
     setDateTime();
@@ -1983,12 +1990,18 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         return false;
     }
 
+    // Only the copy in memory is changed, never the file
+    u8* cartROM = const_cast<u8*>(cart->GetROM());
+    u32 cartROMLen = cart->GetROMLength();
+
     if (reset)
     {
         nextCart = std::move(cart);
         changeCart = true;
 
-        if (!updateConsole())
+        const bool updated = updateConsole();
+        vanilla->Opened(updated ? cartROM : nullptr, updated ? cartROMLen : 0);
+        if (!updated)
         {
             errorstr = "Failed to load the DS ROM.";
             return false;
@@ -2001,6 +2014,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
         { // If direct boot is enabled or forced...
             nds->SetupDirectBoot(romname);
         }
+        vanilla->link.Restarted(*nds);
 
         setBatteryLevels();
         setDateTime();
@@ -2028,6 +2042,7 @@ bool EmuInstance::loadROM(QStringList filepath, bool reset, QString& errorstr)
 void EmuInstance::ejectCart()
 {
     ndsSave = nullptr;
+    vanilla->link.Detach();
 
     if (emuIsActive())
     {

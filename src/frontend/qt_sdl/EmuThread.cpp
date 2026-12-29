@@ -1292,6 +1292,7 @@ Net gNet;
 }
 
 constexpr melonDS::u8 kSoulLinkPCTag = 0x10;    // frame tag, not one of Project PM's
+constexpr melonDS::u8 kVanillaTag = 0x20;       // what the features of the original Platinum send
 
 struct BridgeSt
 {
@@ -1321,6 +1322,7 @@ struct BridgeSt
     melonDS::u32 session = 0;
     bool toldGame = false;      // the game was last told that a session is on
     std::map<int, std::vector<melonDS::u8>> soulLinkPC;     // the newest from each role, for SoulLinkPCPump
+    std::vector<std::pair<int, std::vector<melonDS::u8>>> vanilla;  // all of them in order, for VanillaPump
 
     melonDS::u8 beat = 0;
     melonDS::u32 now = 0, lastLogMs = 0;
@@ -1485,6 +1487,7 @@ void BridgeReceive(melonDS::NDS* nds, int myRole)
             gBr.link.roleSeenAt[r] = gBr.now;
         }
         if (tag == kSoulLinkPCTag) gBr.soulLinkPC[r].assign(rx + 4, rx + 4 + sz);
+        if (tag == kVanillaTag) gBr.vanilla.emplace_back(r, std::vector<u8>(rx + 4, rx + 4 + sz));
         if (!nds) continue;
 
         // The pairwise import only takes the chosen partner (pairRole at OW export +0x18).
@@ -1571,6 +1574,7 @@ void BridgePump(melonDS::NDS* nds)
         gBr.session = mpnet::gNet.session;
         gBr.link = BridgeSt::Link();
         gBr.soulLinkPC.clear();
+        gBr.vanilla.clear();
         gBr.rom.battleShared = false;
     }
 
@@ -1705,6 +1709,23 @@ void SoulLinkPCPump(SoulLinkPCHost& pc, EmuInstance& instance, const melonDS::ND
     });
 }
 
+// The original Platinum with our features (vanilla/). Call after BridgePump.
+void VanillaPump(VanillaHost& vanilla, melonDS::NDS* nds)
+{
+    using namespace melonDS;
+    const bool on = mpnet::gNet.mode != 0;
+    const int myRole = on ? mpnet::gNet.myRole() : 0;
+    vanilla.Service(nds, on ? gBr.session + 1 : 0, myRole, [myRole](const u8* data, u32 len)
+    {
+        std::vector<u8> buf = { kVanillaTag, (u8)myRole, (u8)(len & 0xFF), (u8)(len >> 8) };
+        buf.insert(buf.end(), data, data + len);
+        mpnet::gNet.sendAll(buf.data(), (u32)buf.size());
+    });
+    for (const auto& [role, data] : gBr.vanilla)
+        vanilla.link.Receive(nds, role, data.data(), (u32)data.size());
+    gBr.vanilla.clear();
+}
+
 }
 // ---------------------------------------------------------------------------
 
@@ -1836,6 +1857,7 @@ void EmuThread::serviceBridge()
     NDS* nds = emuActive ? emuInstance->nds : nullptr;
     BridgePump(nds);
     SoulLinkPCPump(soulLinkPC, *emuInstance, nds);
+    VanillaPump(emuInstance->getVanilla(), nds);
 
     for (const std::string& notice : mpnet::gNet.notices)
     {
@@ -2108,6 +2130,8 @@ void EmuThread::run()
                 if (!message.empty())
                     emuInstance->osdAddMessage(0, "%s", message.c_str());
             }
+
+            emuInstance->getVanilla().link.Frame(*nds);
 
             emuInstance->drawScreen();
 

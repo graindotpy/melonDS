@@ -1709,7 +1709,7 @@ void MainWindow::onSaveState()
 // EmuInstance refuses these too: this is only to say why, and before asking for a file
 bool MainWindow::refuseStateLoad()
 {
-    if (!emuInstance->isSoulLinkGame()) return false;
+    if (!emuInstance->blocksSavestates()) return false;
     emuInstance->osdAddMessage(0xFFA0A0, "Savestates can't be loaded in a soul link");
     return true;
 }
