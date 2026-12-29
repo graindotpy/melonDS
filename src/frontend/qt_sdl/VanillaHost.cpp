@@ -98,7 +98,8 @@ void VanillaHost::Show(const std::string& text)
 
 void VanillaHost::Log(const std::string& text)
 {
-    printf("%s", text.c_str());
+    const bool ends = !text.empty() && text.back() == '\n';
+    printf("%s%s", text.c_str(), ends ? "" : "\n");
     fflush(stdout);
 }
 
