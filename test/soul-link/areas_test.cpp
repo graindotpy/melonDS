@@ -118,11 +118,11 @@ struct Game
     void PartnerFails(int area) { Mark(0x1A, area); }
     bool PartnerDead(int area) { return Ram[State + 0x1A + (area >> 3)] & (1 << (area & 7)); }
     // The line the record should have for the last save
-    std::string Line(const std::string& mine, const std::string& partner = "")
+    std::string Line(const std::string& areas)
     {
         char start[64];
-        snprintf(start, sizeof(start), "save %08X %u %04X mine", Trainer, Counter, Checksum);
-        return start + mine + " partner" + partner + "\n";
+        snprintf(start, sizeof(start), "save %08X %u %04X areas", Trainer, Counter, Checksum);
+        return start + areas + "\n";
     }
 
     // The game fills in the footer in memory, then writes it all out
@@ -183,13 +183,13 @@ static void TestRemembers()
     g.Run();
     CHECK(g.File.Writes == 0);
     g.Fail(20);
-    g.PartnerFails(33);
+    g.PartnerFails(33);     // not noted: it may not have been saved over there
     g.Run(500);
     CHECK(g.File.Writes == 0);
     g.WriteSave(7);
     CHECK(g.Run() == Event::None);
     CHECK(g.File.Writes == 1);
-    std::string line7 = g.Line(" 20", " 33");
+    std::string line7 = g.Line(" 20");
     CHECK(g.File.Text == Header + line7 + "end 1\n");
 
     g.Boot();
@@ -197,20 +197,20 @@ static void TestRemembers()
     g.Use(21);
     CHECK(g.Tick() == Event::None && !g.Dead(20));
     CHECK(g.Run() == Event::Restored);
-    CHECK(g.Areas.GetRestoredCount() == 2);
+    CHECK(g.Areas.GetRestoredCount() == 1);
     CHECK(g.Ram[Game::State + 6] == 1 && g.Ram[Game::State + 0x54] == 1);
-    for (int a = 0; a < 144; a++) CHECK(g.Dead(a) == (a == 20) && g.PartnerDead(a) == (a == 33));
+    for (int a = 0; a < 144; a++) CHECK(g.Dead(a) == (a == 20) && !g.PartnerDead(a));
 
     g.Fail(143);
     g.Fail(1);
     g.WriteSave(8);
     g.Run();
-    CHECK(g.File.Text == Header + line7 + g.Line(" 1 20 143", " 33") + "end 2\n");
+    CHECK(g.File.Text == Header + line7 + g.Line(" 1 20 143") + "end 2\n");
 
     // What the add-on worked out for itself isn't counted again
     g.Boot();
     g.Mark(8, 20);
-    CHECK(g.Run() == Event::Restored && g.Areas.GetRestoredCount() == 3);
+    CHECK(g.Run() == Event::Restored && g.Areas.GetRestoredCount() == 2);
 }
 
 // The add-on clears its lists in the first tick that sees the save, and a
@@ -315,23 +315,26 @@ static void TestOtherSaves()
 
 static void TestBadRecords()
 {
-    const std::string good = Header + "save 12345678 1 ABCD mine 20 143 partner\nsave 12345678 2 0001 mine partner 1\nend 2\n";
+    const std::string good = Header + "save 12345678 1 ABCD areas 20 143\nsave 12345678 2 0001 areas 1\nend 2\n";
     SoulLinkAreas::Record r;
     CHECK(SoulLinkAreas::FromText(good, r) && r.size() == 2 && SoulLinkAreas::ToText(r) == good);
-    std::string crlf;
+    std::string crlf = "\xEF\xBB\xBF";
     for (char c : good) { if (c == '\n') crlf += '\r'; crlf += c; }
     CHECK(SoulLinkAreas::FromText(crlf, r) && r.size() == 2);
+    // Cut short anywhere, it's noticed, and never gives an area that wasn't there
     for (size_t i = 0; i < good.size(); i++)
+    {
         CHECK(!SoulLinkAreas::FromText(good.substr(0, i), r));
+        CHECK(good.find(SoulLinkAreas::ToText(r).substr(0, SoulLinkAreas::ToText(r).find("end"))) == 0);
+    }
 
-    const std::string save = "save 12345678 5 0001 mine";
+    const std::string save = "save 12345678 5 0001 areas";
     for (std::string bad : {std::string(), std::string(5000, '\0'), std::string(5000, 'x'), std::string(5000, '\n'),
         std::string("melonDS failed soul link areas 2\nend 0\n"),
-        Header + save + " 0 partner\nend 1\n", Header + save + " 144 partner\nend 1\n",
-        Header + save + " -1 partner\nend 1\n", Header + save + " 99999999999999999999 partner\nend 1\n",
-        Header + save + " 20\nend 1\n", Header + save + " 20 partner\nend 2\n",
-        Header + save + " 20 partner partner\nend 1\n", Header + save + "  20 partner\nend 1\n",
-        Header + "save 12345678 5 10001 mine 20 partner\nend 1\n", Header + "save 12345678 5\nend 1\n"})
+        Header + save + " 0\nend 1\n", Header + save + " 144\nend 1\n", Header + save + " -1\nend 1\n",
+        Header + save + " 99999999999999999999\nend 1\n", Header + save + " 20 x\nend 1\n",
+        Header + save + "  20\nend 1\n", Header + save + " 20 \nend 1\n", Header + save + " 20",
+        Header + "save 12345678 5 10001 areas 20\nend 1\n", Header + "save 12345678 5\nend 1\n"})
     {
         Game g;
         g.File.Exists = true;
@@ -346,6 +349,26 @@ static void TestBadRecords()
         g.WriteSave(6);
         CHECK(g.Run() == Event::None);
         CHECK(g.File.Text == Header + g.Line(" 20") + "end 1\n");
+    }
+
+    // One bad line doesn't cost the others
+    const std::string other = "save 12345678 4 ABCD areas 7\n";
+    for (std::string bad : {Header + "x\n" + other + save + " 20\nend 3\n", "x\n" + other + save + " 20\nend 2\n",
+        Header + other + save + " 20\n", Header + other + save + " 20\nend 3\n",
+        Header + other + "end 1\n" + save + " 20\nend 2\n", Header + other + save + " 20\nend 2\nend 2\n"})
+    {
+        Game g;
+        g.File.Exists = true;
+        g.File.Text = bad;
+        g.StartSave(5);
+        g.FinishSave();
+        std::string line5 = g.Line(" 20");
+        g.Boot();
+        CHECK(g.Run() == Event::RecordDamaged && g.Dead(20));
+        g.Use(20);
+        g.WriteSave(6);
+        g.Run();
+        CHECK(g.File.Text == Header + other + line5 + g.Line(" 20") + "end 3\n");
     }
 }
 
@@ -379,16 +402,44 @@ static void TestFileErrors()
     g.File.FailRead = false;
     CHECK(g.Run(200) == Event::Restored && g.Dead(20));
 
+    // Even if the game saves before it works, once finished and once not
+    g.File.FailRead = true;
+    g.Boot();
+    g.Use(20);
+    CHECK(g.Run() == Event::ReadFailed);
+    std::string text = g.File.Text;
+    g.WriteSave(7);
+    g.Run();
+    std::string line7 = g.Line(" 20");
+    g.Fail(25);
+    g.WriteSave(8);
+    g.Run(200);
+    CHECK(g.File.Text == text);
+    g.StartSave(9);
+    g.Run(5);
+    g.File.FailRead = false;
+    CHECK(g.Run(200) == Event::Restored && g.Dead(20));
+    g.FinishSave();
+    g.Run();
+    SoulLinkAreas::Record r;
+    CHECK(SoulLinkAreas::FromText(g.File.Text, r) && r.size() == 4);
+    CHECK(g.File.Text.find(line7) != std::string::npos);
+    CHECK(g.File.Text.find(g.Line(" 20 25")) != std::string::npos);
+    g.Boot();
+    CHECK(g.Run() == Event::Restored && g.Dead(20) && g.Dead(25));
+
     // The same for writing
     g.Use(20);
+    g.Use(25);
     g.Fail(30);
     g.File.FailWrite = true;
-    g.WriteSave(7);
+    g.File.Writes = 0;
+    g.WriteSave(10);
     CHECK(g.Run(400) == Event::WriteFailed);
     CHECK(g.File.Writes < 8);
     g.File.FailWrite = false;
     CHECK(g.Run(200) == Event::None);
-    CHECK(g.File.Text.find(g.Line(" 20 30")) != std::string::npos);
+    CHECK(g.File.Text.find(g.Line(" 20 25 30")) != std::string::npos);
     int writes = g.File.Writes;
     g.Run(500);
     CHECK(g.File.Writes == writes);
@@ -396,12 +447,12 @@ static void TestFileErrors()
     // A restart in between doesn't lose it either
     g.Fail(31);
     g.File.FailWrite = true;
-    g.WriteSave(8);
+    g.WriteSave(11);
     CHECK(g.Run() == Event::WriteFailed);
     g.File.FailWrite = false;
     g.Boot();
     CHECK(g.Run() == Event::Restored && g.Dead(31));
-    CHECK(g.File.Text.find(g.Line(" 20 30 31")) != std::string::npos);
+    CHECK(g.File.Text.find(g.Line(" 20 25 30 31")) != std::string::npos);
 }
 
 static void TestLeavesOtherGamesAlone()
@@ -411,7 +462,7 @@ static void TestLeavesOtherGamesAlone()
     {
         Game g;
         g.File.Exists = true;
-        g.File.Text = Header + "save 12345678 5 0001 mine 20 partner\nend 1\n";
+        g.File.Text = Header + "save 12345678 5 0001 areas 20\nend 1\n";
         g.StartSave(5);
         g.FinishSave();
         g.Boot();
@@ -497,7 +548,7 @@ static void TestSavestates()
     g.Run();
     auto ram = g.Ram, save = g.Save;
     uint32_t checksum = g.Checksum;
-    g.PartnerFails(20);
+    g.Fail(20);
     g.WriteSave(6);
     g.Run();
     g.Ram = ram;

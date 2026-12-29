@@ -31,8 +31,9 @@
 // in that backup. A save it has no note of is left as the add-on has it: a
 // wrongly restored area would send living Pokemon to the graveyard.
 //
-// Both players' lists are kept. The partner's game sends its own as well, but
-// only once connected, and until then this player could catch in those areas.
+// Only this player's own list is kept. The partner's comes from the partner's
+// game once connected. Noting it here would be wrong if the partner quit
+// without saving or went back to a backup: nothing in this save tells.
 //
 // No Qt, sockets or emulator types here, so it can be tested by itself.
 
@@ -48,7 +49,7 @@ class SoulLinkAreas
 {
 public:
     // Where the record is kept. Read and Write are only called when the game
-    // has just started and when it has just saved.
+    // has just started and when it has just saved, and again if they fail.
     class Storage
     {
     public:
@@ -63,7 +64,7 @@ public:
     {
         None,
         Restored,       // GetRestoredCount() areas were put back
-        RecordDamaged,  // the record made no sense and will be replaced
+        RecordDamaged,  // some of the record made no sense and was skipped
         ReadFailed,     // the record is there but can't be read; still trying
         WriteFailed,    // still trying
     };
@@ -90,14 +91,13 @@ public:
     // One bit per area, laid out as the add-on has it
     using List = std::array<uint8_t, 18>;
 
-    // The lists as they were in one save
+    // The list as it was in one save
     struct Entry
     {
         uint32_t Trainer = 0;
         uint32_t Counter = 0;
         uint32_t Checksum = 0;
-        List Mine = {};
-        List Partner = {};
+        List Areas = {};
 
         bool IsFor(const SaveID& id) const;
         bool SameSave(const Entry& o) const;
@@ -106,6 +106,7 @@ public:
     using Record = std::vector<Entry>;
 
     static std::string ToText(const Record& record);
+    // Gives whatever can be made sense of. False if that isn't everything.
     static bool FromText(const std::string& text, Record& out);
 
 private:
@@ -117,8 +118,9 @@ private:
         Tracking,
     };
 
-    Event Restore(uint8_t* ram, uint32_t ramMask, const SaveID& id, Storage& storage);
-    // Notes the lists as they are in the save being made...
+    void Start(const SaveID& id);
+    Event Read(uint8_t* ram, uint32_t ramMask, Storage& storage);
+    // Notes the list as it is in the save being made...
     void TakeSnapshot(const uint8_t* ram, uint32_t ramMask);
     // ...and stores it once that save is on the cartridge.
     void Commit();
@@ -131,7 +133,11 @@ private:
 
     SaveID Current;             // the save in the game's memory
     bool Saving = false;        // it isn't on the cartridge yet
-    Entry Snapshot;             // the lists that belong to it, while Saving
+    Entry Snapshot;             // the list that belongs to it, while Saving
+
+    SaveID Loaded;              // the save the game started from
+    bool NeedsRead = false;     // Loaded's list hasn't been put back yet
+    Record Unmerged;            // saves made until then, which lack that list
 
     Record Known;
     bool NeedsWrite = false;    // Known has something the file doesn't

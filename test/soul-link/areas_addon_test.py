@@ -272,12 +272,14 @@ def main():
 
     count = [0]
 
-    def pair(remember=True):
+    def fresh(which, remember=True):
         count[0] += 1
-        names = [os.path.join(tmp.name, '%d-%d.txt' % (count[0], r)) if remember else None for r in (1, 2)]
-        players = [Player(lib, code, r, n) for r, n in zip((1, 2), names)]
-        for p in players:
-            p.give(16)
+        player = Player(lib, code, which + 1, os.path.join(tmp.name, '%d.txt' % count[0]) if remember else None)
+        player.give(16)
+        return player
+
+    def pair(remember=True):
+        players = [fresh(0, remember), fresh(1, remember)]
         link(*players)
         return players
 
@@ -401,20 +403,36 @@ def main():
         assert not players[1].battle(31, CAUGHT)
     print('back and forth between backups: no mix-up')
 
-    # The partner plays before the player who failed is there
-    a, b = pair()
-    a.battle(20, DEFEATED)
-    link(a, b)
-    a.save()
-    b.save()
-    a.boot()
-    b.boot()
-    for _ in range(40):
-        b.tick()
-    assert not b.battle(20, CAUGHT)
-    link(a, b)
-    assert b.party() == [16]
-    print('partner plays alone first: area still failed')
+    # Only one player goes back to before their failure: by quitting without
+    # saving, with a backup, or by starting over. The other one remembering it
+    # for them would bury the Pokemon they catch there this time.
+    for how in ('quit', 'backup', 'new run'):
+        for failer in (0, 1):
+            players = pair()
+            restart(*players, orders['both at once'])
+            back, other = players[failer], players[1 - failer]
+            before = back.backup()
+            back.battle(30, FLED)
+            link(*players)
+            other.save()
+            if how != 'quit':
+                back.save()
+            link(*players)
+            if how == 'quit':
+                back.boot()
+            elif how == 'backup':
+                back.load(before)
+            else:
+                back = players[failer] = fresh(failer)
+            other.boot()
+            link(*players)
+            assert back.battle(30, CAUGHT), how
+            link(*players)
+            restart(*players, orders['three rounds'])
+            assert other.battle(30, CAUGHT), how
+            link(*players)
+            assert [p.party() for p in players] == [[16, 30]] * 2, how
+        print('only one player goes back (%s): nobody loses a Pokemon' % how)
 
     # Random play. Two pairs get the same luck; one pair keeps saving and
     # restarting, and must end up exactly like the pair that never does.

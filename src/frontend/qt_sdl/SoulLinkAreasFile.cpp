@@ -92,8 +92,8 @@ std::string SoulLinkAreasFile::Frame(NDS& nds, const std::string& savePath)
         return "Soul link: remembered " + std::to_string(count) + (count == 1 ? " failed area" : " failed areas");
     }
     case SoulLinkAreas::Event::RecordDamaged:
-        Log(LogLevel::Error, "SoulLinkAreas: The record beside %s is damaged\n", savePath.c_str());
-        return "Soul link: the list of failed areas is damaged, starting a new one";
+        Log(LogLevel::Error, "SoulLinkAreas: Skipped damaged parts of the record beside %s\n", savePath.c_str());
+        return "Soul link: part of the list of failed areas is damaged and was skipped";
     case SoulLinkAreas::Event::ReadFailed:
         return "Soul link: could not read the list of failed areas, trying again";
     case SoulLinkAreas::Event::WriteFailed:
