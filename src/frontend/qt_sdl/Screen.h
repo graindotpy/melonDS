@@ -67,6 +67,9 @@ public:
     QTimer* mouseTimer;
     QSize screenGetMinSize(int factor);
 
+    // forget a touch whose end this panel won't see, because it gets covered
+    void cancelTouch() { touching = false; }
+
     void osdSetEnabled(bool enabled);
     void osdAddMessage(unsigned int color, const char* msg);
 

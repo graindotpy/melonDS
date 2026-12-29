@@ -54,6 +54,10 @@ void MpOnlineStop();
 
 void MpOnlineGetStatus(MpOnlineStatus* out);
 
+// Whether a game link is up or being set up, online or over LAN. The link is
+// only serviced while emulation runs, so pausing then drops the other players.
+bool MpSessionActive();
+
 // The bridge wire protocol version, as advertised by the LAN beacon.
 int MpOnlineWireVersion();
 

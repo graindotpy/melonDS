@@ -50,6 +50,9 @@ public:
     // wait before handing control back to the game
     bool anyHeld() const { return heldMask != 0; }
 
+    // for when the window closes
+    void stop();
+
 private slots:
     void poll();
 
@@ -57,6 +60,7 @@ private:
     bool shouldNavigate() const;
     QWidget* target() const;
     void handlePress(int button, bool repeat);
+    void updateInputHold(bool nav);
     void sendKey(QWidget* to, int key, Qt::KeyboardModifiers mods = Qt::NoModifier);
 
     EmuInstance* emuInstance;
@@ -65,6 +69,8 @@ private:
 
     melonDS::u32 heldMask = 0;
     bool active = false;
+    bool holdsInput = false;
+    int releasePolls = 0;
 
     int repeatButton = -1;
     QElapsedTimer repeatTimer;

@@ -47,6 +47,7 @@
 #include "DSi_I2C.h"
 #include "FreeBIOS.h"
 #include "main.h"
+#include "SoulLinkGame.h"
 
 #include "NDSCart/CartSD.h"
 
@@ -754,6 +755,9 @@ bool EmuInstance::savestateExists(int slot)
 
 bool EmuInstance::loadState(const std::string& filename)
 {
+    // going back on one side only could undo a death or a catch
+    if (isSoulLinkGame()) return false;
+
     Platform::FileHandle* file = Platform::OpenFile(filename, Platform::FileMode::Read);
     if (file == nullptr)
     { // If we couldn't open the state file...
@@ -857,7 +861,7 @@ bool EmuInstance::saveState(const std::string& filename)
 
 void EmuInstance::undoStateLoad()
 {
-    if (!savestateLoaded || !backupState) return;
+    if (!savestateLoaded || !backupState || isSoulLinkGame()) return;
 
     // Rewind the backup state and put it in load mode
     backupState->Rewind(false);
@@ -866,6 +870,12 @@ void EmuInstance::undoStateLoad()
     // what do we do if it doesn't???
     // but it should work.
     nds->DoSavestate(backupState.get());
+}
+
+bool EmuInstance::isSoulLinkGame()
+{
+    auto cart = nds ? nds->NDSCartSlot.GetCart() : nullptr;
+    return cart && SoulLinkGame::IsSoulLinkROM(cart->GetROM(), cart->GetROMLength());
 }
 
 
