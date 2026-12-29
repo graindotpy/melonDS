@@ -35,6 +35,7 @@
 #include <thread>
 #include <chrono>
 #include <mutex>
+#include <map>
 #include <vector>
 #include <string>
 #include <algorithm>
@@ -83,6 +84,8 @@ EmuThread::EmuThread(EmuInstance* inst, QObject* parent) : QThread(parent)
     emuStatus = emuStatus_Paused;
     emuPauseStack = emuPauseStackRunning;
     emuActive = false;
+
+    soulLinkPC.LoadSettings(*inst);
 }
 
 void EmuThread::attachWindow(MainWindow* window)
@@ -1288,6 +1291,8 @@ struct Net
 Net gNet;
 }
 
+constexpr melonDS::u8 kSoulLinkPCTag = 0x10;    // frame tag, not one of Project PM's
+
 struct BridgeSt
 {
     // ---- the running game: looked up again whenever it stops, resets or changes ----
@@ -1315,6 +1320,7 @@ struct BridgeSt
     } link;
     melonDS::u32 session = 0;
     bool toldGame = false;      // the game was last told that a session is on
+    std::map<int, std::vector<melonDS::u8>> soulLinkPC;     // the newest from each role, for SoulLinkPCPump
 
     melonDS::u8 beat = 0;
     melonDS::u32 now = 0, lastLogMs = 0;
@@ -1478,6 +1484,7 @@ void BridgeReceive(melonDS::NDS* nds, int myRole)
             // game presence only: lobby idlers do not count
             gBr.link.roleSeenAt[r] = gBr.now;
         }
+        if (tag == kSoulLinkPCTag) gBr.soulLinkPC[r].assign(rx + 4, rx + 4 + sz);
         if (!nds) continue;
 
         // The pairwise import only takes the chosen partner (pairRole at OW export +0x18).
@@ -1563,6 +1570,7 @@ void BridgePump(melonDS::NDS* nds)
     {
         gBr.session = mpnet::gNet.session;
         gBr.link = BridgeSt::Link();
+        gBr.soulLinkPC.clear();
         gBr.rom.battleShared = false;
     }
 
@@ -1675,6 +1683,26 @@ void BridgePump(melonDS::NDS* nds)
         gBr.blockSpeed = inBattle && (rom.battleShared || (mask && waiting));
     }
     else rom.battleShared = false;
+}
+
+// Soul link: warns when one of a linked pair is in a party and the other in the
+// PC. Call after BridgePump.
+void SoulLinkPCPump(SoulLinkPCHost& pc, EmuInstance& instance, const melonDS::NDS* nds)
+{
+    using namespace melonDS;
+    pc.SetSession(gBr.session);
+    for (const auto& [role, data] : gBr.soulLinkPC)
+        pc.Receive(role, data.data(), (u32)data.size());
+    gBr.soulLinkPC.clear();
+
+    pc.Update(instance, nds, [](const u8* data, u32 len)
+    {
+        int myRole = mpnet::gNet.myRole();
+        if (mpnet::gNet.mode == 0 || gBr.FreshPeerMask(myRole) == 0) return;
+        std::vector<u8> buf = { kSoulLinkPCTag, (u8)myRole, (u8)(len & 0xFF), (u8)(len >> 8) };
+        buf.insert(buf.end(), data, data + len);
+        mpnet::gNet.sendAll(buf.data(), (u32)buf.size());
+    });
 }
 
 }
@@ -1805,7 +1833,9 @@ void EmuThread::serviceBridge()
     // one link per process: extra emulator windows don't take part
     if (emuInstance->getInstanceID() != 0) return;
 
-    BridgePump(emuActive ? emuInstance->nds : nullptr);
+    NDS* nds = emuActive ? emuInstance->nds : nullptr;
+    BridgePump(nds);
+    SoulLinkPCPump(soulLinkPC, *emuInstance, nds);
 
     for (const std::string& notice : mpnet::gNet.notices)
     {

@@ -119,6 +119,7 @@ DefaultList<bool> DefaultBools =
     {"Instance*.RTC.SyncToHost", true},
     {"Library.ShowOnStartup", true},
     {"MusicNormalSpeedFastForward", true},
+    {"SoulLink.WarnSplitPairs", true},
 };
 
 DefaultList<std::string> DefaultStrings =

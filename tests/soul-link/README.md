@@ -9,7 +9,7 @@ code or data, so no ROM is needed.
     cmake --build build
     ctest --test-dir build --output-on-failure
 
-Linux only. A run takes about a minute and a half. To run one test:
+Linux only. A run takes about four minutes. To run one test:
 
     cd tests/soul-link
     SOUL_LINK_TESTAPP=../../build/soul-link-testapp \
@@ -19,7 +19,8 @@ Linux only. A run takes about a minute and a half. To run one test:
 
 | File | What it is |
 | --- | --- |
-| `test_bridge.py` | The tests |
+| `test_bridge.py` | The tests of the link itself |
+| `test_pc_warning.py` | Those of the warning about a pair that is split between a party and the PC. Its rules are tested in `../../test/soul-link` |
 | `standin.py` | Makes the stand-in program, and starts and controls an emulator |
 | `relay.py` | The stand-in relay, which can also drop connections |
 | `TestControl.cpp` | Lets the tests drive the emulator. It is not part of melonDS itself |

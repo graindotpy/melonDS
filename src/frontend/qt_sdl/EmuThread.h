@@ -34,6 +34,7 @@
 #include "NDSCart.h"
 #include "GBACart.h"
 #include "SoulLinkAreasFile.h"
+#include "SoulLinkPCHost.h"
 
 namespace melonDS
 {
@@ -197,6 +198,7 @@ private:
     EmuInstance* emuInstance;
 
     SoulLinkAreasFile soulLinkAreas;
+    SoulLinkPCHost soulLinkPC;
 
     int autoScreenSizing;
 

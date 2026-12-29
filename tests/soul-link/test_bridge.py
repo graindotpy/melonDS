@@ -31,8 +31,9 @@ class SoulLinkTest(unittest.TestCase):
         host.cmd("host", self.relay.addr, host.name)
         return wait_for("a room code", lambda: host.status()["code"])
 
-    def connect(self, config=""):
-        host, guest = self.start("Host", config), self.start("Guest", config)
+    def connect(self, config="", guest_config=None):
+        host = self.start("Host", config)
+        guest = self.start("Guest", config if guest_config is None else guest_config)
         code = self.open_room(host)
         guest.cmd("join", self.relay.addr, code, "Guest")
         self.wait_linked(host, guest)
