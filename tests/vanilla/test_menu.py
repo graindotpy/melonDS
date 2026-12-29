@@ -29,8 +29,8 @@ DEAD = 0xD1ED                   # the soul link rules' mark, guest/rules.h
 GYMS = {"Vanilla.Items": 1, "Vanilla.LevelCap": 1, "Vanilla.InfiniteCandies": 0, "Vanilla.TradeEvolutions": 1,
         "Vanilla.ReusableTMs": 0}
 CAP = 14                        # without a badge
-MAIN = ["Infinite Repel: off", "Heal the party", "PC", "Give a status", "Level all to 14", "Relearn a move", "Evolve",
-        "Close"]
+MAIN = ["Infinite Repel: off", "Heal the party", "PC", "Give a status", "Max happiness", "Level all to 14", "Relearn a move",
+        "Evolve", "Close"]
 
 
 @functools.cache
@@ -207,7 +207,7 @@ class Opens(unittest.TestCase):
             me = Player(settings)
             before = me.get(me.mon(0), EXP)
             me.open()
-            self.assertEqual(me.choices()[4], "Level all to cap")
+            self.assertEqual(me.choices()[5], "Level all to cap")
             me.pick("Level")
             self.assertIn("no level cap", me.through())
             me.close()
@@ -359,6 +359,55 @@ class Status(unittest.TestCase):
         me.wait_list()
         self.assertEqual(me.choices(), MAIN)
         self.assertEqual([me.get(me.mon(n), STATUS) for n in range(3)], [0] * 3)
+
+
+class Happiness(unittest.TestCase):
+    def give(self, me, slot):
+        me.pick("Max")
+        me.pick_mon(slot)
+        return me.through()
+
+    def test_max(self):
+        """Only that number changes, and only for the one that was picked"""
+        me = Player()
+        me.set_party(me.make("GOLBAT", 30, FRIENDSHIP=10), me.make("STARLY", 10, FRIENDSHIP=70, HP=0),
+                     me.make("STARLY", 10, FRIENDSHIP=20, IS_EGG=1), me.make("STARLY", 10, FRIENDSHIP=0, HP=0, RULES_MARK=DEAD))
+        want = [me.game.read(me.mon(n), MON) for n in range(4)]
+        for n in (0, 1):                        # as the game itself would write it
+            me.game.write(GUEST + 0xA00, want[n])
+            me.set(GUEST + 0xA00, FRIENDSHIP, 255)
+            want[n] = me.game.read(GUEST + 0xA00, MON)
+        me.open()
+        self.assertIn("is as happy", self.give(me, 0))
+        self.assertEqual([me.get(me.mon(n), FRIENDSHIP) for n in range(4)], [255, 70, 20, 0])
+        self.assertIn("is already", self.give(me, 0))
+        self.assertIn("is as happy", self.give(me, 1))
+        for slot in (2, 3):
+            self.assertIn("won't work", self.give(me, slot))
+        self.assertEqual([me.get(me.mon(n), FRIENDSHIP) for n in range(4)], [255, 255, 20, 0])
+        self.assertEqual([me.game.read(me.mon(n), MON) for n in range(4)], want)
+        me.pick("Max")
+        me.wait_screen()
+        me.game.press("b", 3, 12)               # nobody
+        me.wait_list()
+        self.assertEqual(me.choices(), MAIN)
+
+        # It counts for evolving, and the game without features reads it from the save
+        me.pick("Evolve")
+        me.pick_mon(0)
+        for _ in range(400):
+            if me.list_open():
+                break
+            me.game.press("a", 3, 13)
+        self.assertEqual(me.get(me.mon(0), SPECIES), enum("species")["SPECIES_CROBAT"])
+        me.close()
+        me.game.save()
+        original = Platinum(me.game.save_chip())
+        original.continue_game()
+        original.install_agent()
+        party = original.call("SaveData_GetParty", original.call("SaveData_Ptr"))
+        self.assertEqual(original.call("Pokemon_GetValue", original.call("Party_GetPokemonBySlotIndex", party, 0),
+                                       FRIENDSHIP, 0), 255)
 
 
 class PC(unittest.TestCase):

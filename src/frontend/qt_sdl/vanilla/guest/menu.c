@@ -1,5 +1,5 @@
 // The quick menu: Select opens it while walking around. It has an endless
-// Repel, healing, the PC, status conditions, raising everyone to the level cap,
+// Repel, healing, the PC, status conditions, happiness, raising everyone to the level cap,
 // earlier moves and skipped evolutions.
 //
 // It is one of the game's own field tasks, like the X menu. So it can't open in a
@@ -48,10 +48,10 @@ enum
     MOVE_STATE_NONE = 0, MOVE_STATE_END = 3,
     LAYER = 3, FRAME_TILE = 1024 - 30 - 9, FRAME_PALETTE = 11, TEXT_PALETTE = 12, MESSAGE_TILE = 567,
     FONT_MESSAGE = 1, NOTHING_CHOSEN = -1, CANCEL = -2,
-    PARTY = 6, NO_SLOT = 7, BOXES = 18, BOX_SIZE = 30, MOVES = 4, MAX_LEVEL = 100, MAX_EVOLUTIONS = 7,
+    PARTY = 6, NO_SLOT = 7, BOXES = 18, BOX_SIZE = 30, MOVES = 4, MAX_LEVEL = 100, MAX_HAPPINESS = 255, MAX_EVOLUTIONS = 7,
     MOVES_END = 0xFFFF, MAX_OLD_MOVES = 80, SPECIES_COUNT = 493, SPECIES_SHAYMIN = 492,
 
-    MON_SPECIES = 5, MON_EXP = 8, MON_ABILITY = 10, MON_MOVE1 = 54, MON_MOVE1_PP = 58, MON_MOVE1_PP_UPS = 62,
+    MON_SPECIES = 5, MON_EXP = 8, MON_HAPPINESS = 9, MON_ABILITY = 10, MON_MOVE1 = 54, MON_MOVE1_PP = 58, MON_MOVE1_PP_UPS = 62,
     MON_IS_EGG = 76, MON_FORM = 112, MON_RULES_MARK = 114, MON_NICKNAME = 117, MON_STATUS = 160, MON_LEVEL = 161,
     MON_HP = 163, MON_MAX_HP = 164, MON_EXISTS = 172, MON_TYPE1 = 177, MON_TYPE2 = 178,
 
@@ -510,6 +510,32 @@ done:
     END_STEPS;
 }
 
+// ---- happiness -----------------------------------------------------------------
+static int maxHappiness(void)
+{
+    STEPS;
+    WAIT(pickMon());
+    WAIT(backToMap());
+    if (slot < 0) goto done;
+    // For an Egg, the same number says how long it takes to hatch
+    if (!mayChange(picked())) begin("That won't work on an Egg\nor a Pok#mon that has died.");
+    else
+    {
+        begin("");
+        putName(picked());
+        if (get(picked(), MON_HAPPINESS) == MAX_HAPPINESS) put(" is already\nas happy as can be.");
+        else
+        {
+            set(picked(), MON_HAPPINESS, MAX_HAPPINESS);
+            Sound_PlayEffect(SOUND_HEAL);
+            put(" is as happy\nas can be now.");
+        }
+    }
+    WAIT(say());
+done:
+    END_STEPS;
+}
+
 // ---- the PC ------------------------------------------------------------------
 static int isDistortionWorld(int map) { return map >= 573 && map <= 583; }
 
@@ -853,7 +879,7 @@ done:
 }
 
 // ---- the menu itself -------------------------------------------------------------
-enum { REPEL, HEAL, PC, STATUS, LEVEL, RELEARN, EVOLVE, REOPEN };
+enum { REPEL, HEAL, PC, STATUS, HAPPINESS, LEVEL, RELEARN, EVOLVE, REOPEN };
 
 // Places with a party of their own, or where the game notes which of the party does what
 static int isBlockedHere(void)
@@ -878,11 +904,12 @@ static int runMenu(void)
     }
     for (;;)
     {
-        beginList(9);
+        beginList(10);
         add(box.repel ? "Infinite Repel: on" : "Infinite Repel: off", REPEL);
         add("Heal the party", HEAL);
         add("PC", PC);
         add("Give a status", STATUS);
+        add("Max happiness", HAPPINESS);
         cap = levelCap();
         begin("Level all to ");
         if (cap < MAX_LEVEL) putNumber(cap);
@@ -902,6 +929,7 @@ static int runMenu(void)
         else if (list.chosen == HEAL) WAIT(healParty());
         else if (list.chosen == PC) WAIT(usePC());
         else if (list.chosen == STATUS) WAIT(giveStatus());
+        else if (list.chosen == HAPPINESS) WAIT(maxHappiness());
         else if (list.chosen == LEVEL) WAIT(levelAll());
         else if (list.chosen == RELEARN) WAIT(relearnMove());
         else if (list.chosen == EVOLVE) WAIT(pickAndEvolve());
