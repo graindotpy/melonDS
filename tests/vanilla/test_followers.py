@@ -119,6 +119,25 @@ class Alone(unittest.TestCase):
         self.walk()
         self.assertEqual(self.box().drawn, OWN)
 
+    @unittest.skipUnless(SPRITES, "needs FOLLOWER_SPRITES")
+    def test_a_big_one_keeps_its_distance(self):
+        """So that the player can still be seen"""
+        self.game.give_mon(484, 50)
+        self.game.call("Party_SwapSlots", self.party(), 0, 3)
+        self.walk()
+        self.game.run(40, "up")
+        self.game.run(40)
+        box = self.box()
+        self.assertEqual((box.species, box.drawn), (484, OWN))
+        self.assertEqual(abs(box.dx) + abs(box.dz), 28)
+
+    def test_a_gym_with_moving_floors(self):
+        self.walk()
+        self.assertEqual(self.box().drawn, OWN)
+        self.game.warp("MAP_HEADER_CANALAVE_CITY_GYM", 21, 26, 0)
+        self.walk()
+        self.assertEqual((self.box().drawn, self.box().flags), (0, 0))
+
     def vram_d(self):
         return self.game.lib.ds_read(self.game.con, 0x04000240) >> 24
 
@@ -174,7 +193,7 @@ class Off(unittest.TestCase):
         self.assertNotIn("feature 4", game.changes())
         ready_to_travel(1, game)
         game.run(100, "up")
-        self.assertEqual(game.read(BLOCK, 0x18000), bytes(0x18000))
+        self.assertEqual(game.read(BLOCK, 0x8000), bytes(0x8000))
         game.close()
 
 

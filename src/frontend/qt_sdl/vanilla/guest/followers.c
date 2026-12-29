@@ -9,6 +9,7 @@
 typedef uint32_t MapObj;    // the game's MapObject, as words
 enum { STATUS = 0, LOCAL_ID = 2, GRAPHICS = 4, POS = 28, JUMP = 31, OFFSET = 34, TERRAIN = 37 };
 #define ST_USED (1u << 0)
+#define ST_STILL (1u << 8)      // moves without walking, as on ice
 #define ST_HIDE (1u << 9)
 #define OBJECT_WORDS (0x128 / 4)
 #define NO_PICTURE 0x2000       // the graphics ID of characters that can't be seen
@@ -32,6 +33,7 @@ enum { MON_SPECIES = 5, MON_IS_EGG = 76, MON_GENDER = 111, MON_FORM = 112, MON_H
 
 #define ONE 4096                // a pixel
 #define TILE (16 * ONE)
+#define FAR (28 * ONE)          // how far behind the big ones are, or they would cover the player
 #define JUMPED (24 * ONE)       // no step is this long: the player was put somewhere else
 #define TRAIL 64                // a power of two. Points are at least a pixel apart, so this is 4 tiles
 #define GROWN 6                 // drawn frames until it has its full size
@@ -45,6 +47,8 @@ typedef struct
     uint32_t points;            // since the trail began. The last TRAIL are there
     int32_t ground;             // the player's height without jumps
     uint16_t map;
+    uint8_t reopened;           // the overworld closed since the last point
+    uint8_t placed;             // the first point is where another player says it stands
 
     // the Pokemon
     Vec at;
@@ -54,7 +58,7 @@ typedef struct
 
     // its pictures, copied while the screen is blank
     volatile uint32_t loadKey;  // 0: nothing to load
-    volatile uint8_t chunk, chunks;
+    volatile uint8_t chunk, part, chunks;
     uint8_t size, frames;       // 0 if there is no picture
 } Follower;
 
@@ -82,6 +86,14 @@ static int abs32(int v) { return v < 0 ? -v : v; }
 #define D_TEXTURE3 0x9B                 // the last quarter of the texture memory
 #define SLOT_BYTES 0x10000
 
+// The picture for the next frame is drawn from line 214 on, and must find the
+// bank as a texture. The game's own work ends around line 210, and a part takes
+// two lines.
+#define LINE (*(volatile uint16_t*)0x04000006)
+#define LAST_LINE 210
+#define PARTS 4
+#define PART_BYTES (FO_CHUNK / PARTS)
+
 static int bankFree(void)
 {
     int i;
@@ -97,6 +109,7 @@ static void forgetPictures(void)
     {
         Follower* f = &followers[i];
         f->loadKey = f->key = 0;
+        f->reopened = 1;
         if (f->grown == GROWN) f->back = 1;
         f->grown = 0;
     }
@@ -144,16 +157,18 @@ static void onBlank(void)
         f->frames = (uint8_t)box.frames;
         if (!box.size) { f->chunk = f->chunks; break; }
         f->chunks = box.size == 64 ? FO_FRAMES : FO_FRAMES / 4;
-        to = BANK_D + (i * SLOT_BYTES + f->chunk * FO_CHUNK) / 4;
+        if (LINE < 192 || LINE > LAST_LINE) return;     // the next time, then
+        from += f->part * PART_BYTES / 4;
+        to = BANK_D + (i * SLOT_BYTES + f->chunk * FO_CHUNK + f->part * PART_BYTES) / 4;
         VRAMCNT_D = D_LCDC;
-        for (n = 0; n < FO_CHUNK / 4; n += 8)
+        for (n = 0; n < PART_BYTES / 4; n += 8)
         {
             to[n] = from[n]; to[n + 1] = from[n + 1]; to[n + 2] = from[n + 2]; to[n + 3] = from[n + 3];
             to[n + 4] = from[n + 4]; to[n + 5] = from[n + 5]; to[n + 6] = from[n + 6]; to[n + 7] = from[n + 7];
         }
         VRAMCNT_D = D_TEXTURE3;
         bankOurs = 1;
-        f->chunk++;
+        if (++f->part == PARTS) { f->part = 0; f->chunk++; }
         break;
     }
     ask();
@@ -172,7 +187,7 @@ VP_CALL(0x021D1124, 5, 0x02017798, onLeave);                // in FieldMap_Exit
 static void load(Follower* f, uint32_t key)
 {
     f->loadKey = 0;             // in this order: onBlank may come in between
-    f->chunk = 0;
+    f->chunk = f->part = 0;
     f->chunks = 1;              // until we know its size
     f->size = 0;
     f->key = key;
@@ -192,6 +207,7 @@ static void beginTrail(Follower* f, const Vec* at, int dir)
     p->along = 0;
     p->dir = (uint8_t)dir;
     f->points = 1;
+    f->placed = 0;
 }
 
 static int length(int dx, int dz)       // near enough: nobody walks far off a straight line
@@ -217,18 +233,19 @@ static void extend(Follower* f, const MapObj* o, int map)
     at.x = pos->x;
     at.y = pos->y + (int32_t)o[JUMP + 1] + (int32_t)o[TERRAIN + 1];
     at.z = pos->z;
-    if (!f->points) { f->map = (uint16_t)map; f->ground = pos->y; beginTrail(f, &at, 1); return; }
+    if (!f->points) { f->map = (uint16_t)map; f->ground = pos->y; f->reopened = 0; beginTrail(f, &at, 1); return; }
     d = length(at.x - last->at.x, at.z - last->at.z);
     // A door, a warp, or a lift: start again from here
-    if (d > JUMPED || (d < ONE && abs32(pos->y - f->ground) > 4 * ONE) || (f->map != map && d > TILE))
+    if (d > JUMPED || (d < ONE && abs32(pos->y - f->ground) > 4 * ONE) || (f->map != map && (f->reopened || d > TILE)))
     {
-        f->back = 0;
+        f->back = f->reopened = 0;
         f->map = (uint16_t)map;
         f->ground = pos->y;
         beginTrail(f, &at, 1);
         return;
     }
     f->map = (uint16_t)map;
+    f->reopened = 0;
     if (d < ONE) return;
     {
         const int along = last->along + d, dir = direction(at.x - last->at.x, at.z - last->at.z);
@@ -240,14 +257,15 @@ static void extend(Follower* f, const MapObj* o, int map)
     }
 }
 
-// One tile behind on the trail. False if it isn't that long yet
+// One tile behind on the trail, or a bit more. False if it isn't that long yet
 static int behind(const Follower* f, Vec* at, int* dir)
 {
     const uint32_t have = f->points < TRAIL ? f->points : TRAIL;
     uint32_t i;
     int target;
     if (!f->points) return 0;
-    target = f->trail[(f->points - 1) % TRAIL].along - TILE;
+    target = f->trail[(f->points - 1) % TRAIL].along - (f->size == 64 ? FAR : TILE);
+    if (target < 0 && f->placed) target = 0;
     for (i = 1; i < have; i++)
     {
         const Point* b = &f->trail[(f->points - i) % TRAIL];
@@ -321,10 +339,11 @@ static void lookAtParty(void* save)
     ownKey = firstAble(party);
 }
 
-// Places where nothing can follow: the Underground, wireless rooms and the Distortion World
+// Places where nothing can follow: the Underground, wireless rooms, the Distortion
+// World, and the gyms of Canalave and Sunyshore, where the floor itself moves
 static int isPlace(int map)
 {
-    return !(map <= 2 || map == 332 || map == 333 || map == 466 || (map >= 573 && map <= 583));
+    return !(map <= 2 || map == 332 || map == 333 || map == 466 || map == 35 || (map >= 154 && map <= 156) || (map >= 573 && map <= 583));
 }
 
 // ---- drawing -------------------------------------------------------------
@@ -393,6 +412,9 @@ static void follow(const uint32_t* fs, int slot, const MapObj* owner, uint32_t k
     Vec at = f->at;
     int dir = f->dir, show = 0;
 
+    // A lift carries its player up and away without moving them
+    if (owner && (abs32((int32_t)owner[OFFSET]) > TILE / 2 || abs32((int32_t)owner[OFFSET + 1]) > TILE / 2
+        || abs32((int32_t)owner[OFFSET + 2]) > TILE / 2)) owner = 0;
     if (owner && key && !(owner[STATUS] & ST_HIDE))
     {
         extend(f, owner, map);
@@ -403,9 +425,10 @@ static void follow(const uint32_t* fs, int slot, const MapObj* owner, uint32_t k
             Vec from = { p.at.x + rest->dx * ONE, p.at.y + rest->dy * ONE, p.at.z + rest->dz * ONE };
             beginTrail(f, &from, rest->dir & 3);
             f->trail[1].at = p.at;
-            f->trail[1].along = TILE;
+            f->trail[1].along = (abs32(rest->dx) + abs32(rest->dz) + 1) * ONE;
             f->trail[1].dir = rest->dir & 3;
             f->points = 2;
+            f->placed = 1;
         }
         show = behind(f, &at, &dir) && !taken(fs, &at, owner);
     }
@@ -423,8 +446,8 @@ static void follow(const uint32_t* fs, int slot, const MapObj* owner, uint32_t k
         f->at = at;
         f->dir = (uint8_t)dir;
         // Two steps for each tile. At rest it steps on the spot, more slowly
-        if (moved > 0) f->step = (uint8_t)(((at.x ^ at.z) >> 15) & 1);
-        else if (f->rest % 8 == 7) f->step ^= 1;
+        if (moved > 0 && !(owner[STATUS] & ST_STILL)) f->step = (uint8_t)(((at.x ^ at.z) >> 15) & 1);
+        else if (moved <= 0 && f->rest % 8 == 7) f->step ^= 1;
         if (f->back) f->grown = GROWN;
         else if (f->grown < GROWN) f->grown++;
         f->back = 0;

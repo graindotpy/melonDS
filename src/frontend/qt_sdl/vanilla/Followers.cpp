@@ -90,10 +90,10 @@ public:
 private:
     void OpenArt(Context& c)
     {
-        // Also called after loading a savestate: don't read it all again then
+        // Also called after loading a savestate: don't read it all again then,
+        // unless it failed: the file may be in order by now
         const std::string path = c.FilePath(kFile);
-        if (tried && path == spritesPath && c.GameSize() == gameSize) return;
-        tried = true;
+        if (opened && path == spritesPath && c.GameSize() == gameSize) return;
         spritesPath = path;
         gameSize = c.GameSize();
 
@@ -105,11 +105,15 @@ private:
             { return now && offset <= 0xFFFFFFFF && len <= 0xFFFFFFFF && now->ReadGame((u32)offset, data, (u32)len); };
         now = &c;
         art = {};
-        if (!art.OpenGame(std::move(game))) c.Log("[Vanilla] followers: " + art.GetError() + "\n");
+        opened = art.OpenGame(std::move(game));
+        if (!opened) c.Log("[Vanilla] followers: " + art.GetError() + "\n");
         if (path.empty())
             c.Show("Following Pokemon: showing party icons. Pick your modded copy in the menu for walking pictures");
         else if (!art.OpenSprites(path))
+        {
+            opened = false;
             c.Show("Following Pokemon: showing party icons. " + art.GetError());
+        }
         now = nullptr;
     }
 
@@ -189,7 +193,7 @@ private:
     FollowerArt art;
     std::string spritesPath;
     u32 gameSize = 0;
-    bool tried = false;
+    bool opened = false;
     const Context* now = nullptr;       // while art may read the game
 
     std::map<int, FoPlace> others;

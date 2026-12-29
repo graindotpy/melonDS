@@ -68,9 +68,11 @@ The first Pokemon of the party that can fight walks behind its player, and the
 others see it too. It isn't one of the game's characters but only a picture that
 `guest/followers.c` draws along with them, so collisions, scripts, trainers and
 the save file have nothing to notice. It goes where its player went, one tile
-behind. It isn't there while the player surfs or cycles, in the Underground, in
-wireless rooms and in the Distortion World, and it makes way when another
-character stands on its tile.
+behind, or almost two for the biggest, which would hide the player. It isn't
+there while the player surfs or cycles, in the Underground, in wireless rooms,
+in the Distortion World and in the two gyms where the floor itself moves
+(Canalave and Sunyshore), and it makes way when another character stands on its
+tile. It has no reflection on shiny floors.
 
 The original has walking pictures for only a few species. `FollowerArt` reads
 all of them from a modded copy that the player picks in the menu, when the game
