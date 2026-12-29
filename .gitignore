@@ -26,3 +26,5 @@ freebios/FreeBIOS_Data.h
 freebios/bios*
 freebios/build/
 /vcpkg/
+
+__pycache__/
