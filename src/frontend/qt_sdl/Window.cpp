@@ -2139,6 +2139,16 @@ void MainWindow::showOnlineStatus()
         connect(stopBtn, &QPushButton::clicked, this, &MainWindow::onOnlineLeave);
         connect(hideBtn, &QPushButton::clicked, this, [this]() { onlineStatusDlg->hide(); });
         for (QPushButton* btn : {copyBtn, stopBtn, hideBtn}) btn->setAutoDefault(false);
+
+        // next to the game if there's room, or else in the screen's corner
+        updateOnlineStatus();
+        onlineStatusDlg->adjustSize();
+        const QRect area = screen()->availableGeometry(), game = frameGeometry();
+        const int w = onlineStatusDlg->width() + 16;
+        QPoint pos = area.topLeft();
+        if (game.right() + w <= area.right()) pos = game.topRight() + QPoint(8, 0);
+        else if (game.left() - w >= area.left()) pos = game.topLeft() - QPoint(w, 0);
+        onlineStatusDlg->move(pos);
     }
 
     updateOnlineStatus();
