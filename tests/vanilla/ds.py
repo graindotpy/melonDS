@@ -35,7 +35,7 @@ class DS:
 
     def __init__(self, rom, save=None, jit=True):
         DS.lib = DS.lib or _load()
-        self.con = self.lib.ds_open(rom, len(rom), save, len(save or b""), jit)
+        self.con = self.open(rom, save, jit)
         if not self.con:
             raise ValueError("not a DS game")
         size = self.lib.ds_ram_size(self.con)
@@ -43,6 +43,13 @@ class DS:
         self.mask = size - 1
         self.frames = 0
         self.after = []         # called with this after every frame
+
+    # linked.py has other ones of these two
+    def open(self, rom, save, jit):
+        return self.lib.ds_open(rom, len(rom), save, len(save or b""), jit)
+
+    def step(self, keys, x, y):
+        self.lib.ds_frame(self.con, keys, x, y)
 
     def close(self):
         if self.con:
@@ -54,7 +61,7 @@ class DS:
         if isinstance(keys, str):
             keys = sum(KEYS[k] for k in keys.split())
         x, y = touch or (-1, -1)
-        self.lib.ds_frame(self.con, keys, x, y)
+        self.step(keys, x, y)
         self.frames += 1
         for f in self.after:
             f(self)

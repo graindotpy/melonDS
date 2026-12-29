@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "Args.h"
+#include "Console.h"
 #include "NDS.h"
 #include "NDSCart.h"
 #include "Platform.h"
@@ -141,30 +142,12 @@ void DynamicLibrary_Unload(DynamicLibrary*) {}
 void* DynamicLibrary_LoadFunction(DynamicLibrary*, const char*) { return nullptr; }
 }
 
-namespace
-{
-struct Console
-{
-    std::unique_ptr<NDS> DS;
-    u32 SaveWrites = 0;         // how often the game wrote to its save chip
-    std::vector<u8> State;
-};
-}
-
 void melonDS::Platform::WriteNDSSave(const u8*, u32, u32, u32, void* userdata)
 {
     if (userdata) ((Console*)userdata)->SaveWrites++;
 }
 
-#ifdef _WIN32
-#define API extern "C" __declspec(dllexport)
-#else
-#define API extern "C" __attribute__((visibility("default")))
-#endif
-
-// save may be null. The clock starts at noon on 1 June 2026 and runs with the
-// emulated time.
-API Console* ds_open(const u8* rom, u32 romLen, const u8* save, u32 saveLen, int jit)
+std::unique_ptr<Console> InsertCart(const u8* rom, u32 romLen, const u8* save, u32 saveLen, int jit)
 {
     auto con = std::make_unique<Console>();
     NDSArgs args;
@@ -175,10 +158,24 @@ API Console* ds_open(const u8* rom, u32 romLen, const u8* save, u32 saveLen, int
     if (!cart) return nullptr;
     con->DS->SetNDSCart(std::move(cart));
     if (save) con->DS->SetNDSSave(save, saveLen);
-    con->DS->Reset();
-    con->DS->RTC.SetDateTime(2026, 6, 1, 12, 0, 0);
-    con->DS->SetupDirectBoot("game.nds");
-    con->DS->Start();
+    return con;
+}
+
+void PowerOn(Console& con, const std::function<void()>& beforeStart)
+{
+    con.DS->Reset();
+    con.DS->RTC.SetDateTime(2026, 6, 1, 12, 0, 0);
+    con.DS->SetupDirectBoot("game.nds");
+    if (beforeStart) beforeStart();
+    con.DS->Start();
+}
+
+// save may be null. The clock starts at noon on 1 June 2026 and runs with the
+// emulated time.
+API Console* ds_open(const u8* rom, u32 romLen, const u8* save, u32 saveLen, int jit)
+{
+    auto con = InsertCart(rom, romLen, save, saveLen, jit);
+    if (con) PowerOn(*con);
     return con.release();
 }
 
