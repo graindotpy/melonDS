@@ -1,11 +1,5 @@
-"""Two real copies of the emulator, playing through a stand-in relay.
+"""Two real copies of the emulator, playing through a stand-in relay."""
 
-Tests marked @known_gap describe how the build should behave but doesn't yet.
-They are reported as skipped while they fail in the way the mark says, and as
-failures once they pass: remove the mark in the pull request with the fix.
-"""
-
-import functools
 import os
 import socket
 import struct
@@ -17,22 +11,6 @@ from standin import (
     BATTLE_SHARED, BLK_N, BLK_SIZE, EXPORT, IMPORT, IN_BATTLE, MASK, OW_EXP, OW_IMP,
     OW_SIZE, PARTY_EXP, PARTY_IMP, PARTY_N, PARTY_SIZE, PKT_EXP, PKT_IMP,
     PKT_SIZE, ROLE, STATUS, Emulator, wait_for)
-
-
-def known_gap(why, symptom):
-    """Expect this test to fail with this symptom, and no other way."""
-    def mark(test):
-        @functools.wraps(test)
-        def run(self):
-            try:
-                test(self)
-            except AssertionError as e:
-                if symptom not in str(e):
-                    raise
-                self.skipTest("known gap: " + why)
-            self.fail("This gap is fixed. Remove its @known_gap mark.")
-        return run
-    return mark
 
 
 def pattern(seed, size):
@@ -207,16 +185,80 @@ class StayingConnected(SoulLinkTest):
         wait_for("the party that changed during the pause",
                  lambda: host.peek(PARTY_IMP, PARTY_SIZE) == party)
 
-    @known_gap("the guest gives up for good when the host's room gets a new code",
-               "'no room' unexpectedly found")
-    def test_guest_keeps_trying_after_the_host_drops(self):
+    def shown(self, emu, text):
+        """Whether the player got an on-screen message with this text."""
+        return any("[BR] shown: " in line and text in line for line in emu.log)
+
+    def test_pausing_does_not_drop_the_friend(self):
         host, guest = self.connect()
+        guest.cmd("action", "Pause")
+        wait_for("the pause", lambda: guest.cmd("running") == "0")
+        self.assertStaysLinked(host, guest, self.MENU_SECONDS)
+        party = pattern(6, PARTY_SIZE)
+        host.poke(PARTY_EXP, party)
+        wait_for("a party during the pause",
+                 lambda: guest.peek(PARTY_IMP, PARTY_SIZE) == party)
+
+    def test_room_code_while_paused(self):
+        host = self.start("Host")
+        host.cmd("action", "Pause")
+        wait_for("the pause", lambda: host.cmd("running") == "0")
+        self.open_room(host)
+
+    def test_room_opened_before_the_game(self):
+        host, guest = self.start("Host"), self.start("Guest")
+        host.cmd("action", "Stop")
+        wait_for("the stop", lambda: host.cmd("ping") == "idle")
+        code = self.open_room(host)
+        guest.cmd("join", self.relay.addr, code, "Guest")
+        wait_for("the names", lambda: host.status()["names"][1] == "Guest")
+        self.assertFalse(guest.sees(1))
+        host.cmd("open", host.rom)
+        self.wait_linked(host, guest)
+
+    def test_leaving_tells_the_game(self):
+        host, guest = self.connect()
+        guest.cmd("leave")
+        wait_for("the game to be told", lambda: guest.u8(STATUS) == 0 and guest.u8(MASK) == 0)
+        # and the way back in
+        guest.cmd("join", self.relay.addr, host.status()["code"], "Guest")
+        self.wait_linked(host, guest)
+        self.assertEqual(guest.u8(ROLE), 2)
+
+    def test_a_new_room_code_reaches_the_friend(self):
+        host, guest = self.connect()
+        old = host.status()["code"]
+        self.relay.cut_host_room()
+        code = wait_for("a new code", lambda: host.status()["code"] not in ("", old)
+                        and host.status()["code"], 20)
+        self.assertTrue(self.shown(host, "New room code: " + code))
+        wait_for("the friend to have it", lambda: guest.status()["code"] == code)
+        self.assertStaysLinked(host, guest, 1)
+        self.relay.cut_guests()
+        wait_for("the drop to show", lambda: not guest.sees(1))
+        self.wait_linked(host, guest)
+
+    def test_friend_is_told_when_the_room_closes(self):
+        host, guest = self.connect()
+        old = host.status()["code"]
         self.relay.cut_host_room()
         self.relay.cut_guests()
-        time.sleep(9)       # one redial is due after 6 seconds
-        self.assertNotIn("no room", guest.status()["text"])
+        wait_for("the reason", lambda: "new room code" in guest.status()["text"], 25)
+        self.assertEqual(guest.status()["mode"], 0)
+        self.assertTrue(self.shown(guest, "ask the host for the new room code"))
+        code = wait_for("a new code", lambda: host.status()["code"] not in ("", old)
+                        and host.status()["code"], 20)
+        guest.cmd("join", self.relay.addr, code, "Guest")
+        self.wait_linked(host, guest)
 
-    @known_gap("a player who returns after a silent drop gets a new role", "3 != 2")
+    def test_drops_and_returns_are_shown(self):
+        host, guest = self.connect()
+        self.assertTrue(self.shown(host, "Guest joined"))
+        self.assertTrue(self.shown(guest, "Connected to Host"))
+        self.relay.cut_guests()
+        wait_for("the host's message", lambda: self.shown(host, "Guest disconnected"))
+        wait_for("the guest's message", lambda: self.shown(guest, "Lost the connection"))
+
     def test_same_role_after_a_silent_drop(self):
         host, guest = self.connect()
         self.relay.cut_guest_silently()
@@ -224,8 +266,6 @@ class StayingConnected(SoulLinkTest):
         wait_for("the guest to be back", lambda: guest.sees(1), 40)
         self.assertEqual(guest.u8(ROLE), 2)
 
-    @known_gap("a quick reset loses the friend's party until it next changes",
-               "waiting for: the host's party again")
     def test_party_returns_after_a_quick_reset(self):
         host, guest = self.connect()
         party = pattern(5, PARTY_SIZE)
@@ -235,6 +275,59 @@ class StayingConnected(SoulLinkTest):
         wait_for("the reset", lambda: guest.peek(PARTY_IMP, PARTY_SIZE) != party)
         wait_for("the host's party again",
                  lambda: guest.peek(PARTY_IMP, PARTY_SIZE) == party, 8)
+
+
+class OnlineWindow(SoulLinkTest):
+    """The Online Game window stays open next to the running game."""
+    A, SELECT, START, RIGHT = 0, 2, 3, 4
+    PAD = "[Instance0]\n[Instance0.Joystick]\n" + "".join(
+        "%s = %d\n" % (name, i) for i, name in enumerate(
+            "A B Select Start Right Left Up Down R L X Y".split()))
+    WINDOW = "Online game window"
+
+    def press(self, emu, *buttons):
+        for down in (1, 0):
+            for button in buttons:
+                emu.cmd("pad", button, down)
+            time.sleep(0.15)
+
+    def test_controller_plays_the_game_next_to_it(self):
+        _, guest = self.connect(self.PAD)
+        guest.cmd("action", self.WINDOW)
+        wait_for("the window", lambda: "Online Game" in guest.cmd("windows"))
+
+        guest.cmd("activate", "Online Game")        # the player clicked it
+        wait_for("the focus", lambda: guest.cmd("active") == "Online Game")
+        self.press(guest, self.RIGHT)
+        self.press(guest, self.A)
+        time.sleep(0.5)
+        # "Leave online game" would ask first, in a window of the same name
+        self.assertEqual(guest.cmd("windows").count("Online Game"), 1)
+        self.assertEqual(guest.status()["mode"], 2)
+
+        guest.cmd("pad", self.A, 1)
+        wait_for("the game to get the button", lambda: guest.cmd("gameinput") == "1")
+        guest.cmd("pad", self.A, 0)
+
+        self.press(guest, self.SELECT, self.START)
+        wait_for("the menu", lambda: guest.cmd("overlay") == "1")
+
+    def test_hide_and_show_from_the_menu(self):
+        host = self.start("Host")
+        self.assertEqual(host.cmd("action", self.WINDOW), "disabled")
+        self.open_room(host)
+        for shown in (True, False, True):
+            wait_for("the menu to follow", lambda: host.cmd("action", self.WINDOW) == "ok")
+            self.assertEqual("Online Game" in host.cmd("windows"), shown)
+            time.sleep(0.6)
+
+    def test_leave_from_the_menu(self):
+        host = self.start("Host")
+        self.open_room(host)
+        wait_for("the menu to follow", lambda: host.cmd("action", "Leave online game") == "ok")
+        wait_for("the end", lambda: host.status()["mode"] == 0)
+        wait_for("hosting to be offered again",
+                 lambda: host.cmd("enabled", "Host Online Game...") == "1")
 
 
 class BadData(SoulLinkTest):

@@ -33,7 +33,7 @@ struct MpOnlineStatus
 {
     int mode = 0;                   // 0 off, 1 hosting online, 2 joined online
     int peers = 0;                  // live game links
-    bool pending = false;           // request posted, emulation has not run yet
+    bool pending = false;           // request posted, not picked up yet
     char code[8] = "";              // room code (empty until the relay assigns)
     char server[96] = "";
     char text[128] = "";            // connection state / last error, for the UI
@@ -54,9 +54,18 @@ void MpOnlineStop();
 
 void MpOnlineGetStatus(MpOnlineStatus* out);
 
-// Whether a game link is up or being set up, online or over LAN. The link is
-// only serviced while emulation runs, so pausing then drops the other players.
+// Whether a game link is up or being set up, online or over LAN.
 bool MpSessionActive();
+
+// The LAN lobby's session, for the game link that goes with it. Call MpLanStop
+// when the lobby closes. The address is in network byte order.
+void MpLanHost();
+void MpLanJoin(unsigned hostAddress);
+void MpLanStop();
+
+// Windows: offers to add the firewall rule that hosting on a LAN needs. Asks at
+// most once per run, and not at all if the rule is there. Call from the Qt thread.
+void MpLanAllowFirewall(void* parentWindow);
 
 // The bridge wire protocol version, as advertised by the LAN beacon.
 int MpOnlineWireVersion();

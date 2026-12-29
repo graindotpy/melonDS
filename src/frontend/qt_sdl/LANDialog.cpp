@@ -27,6 +27,8 @@
 #include <QMessageBox>
 
 #include "LANDialog.h"
+#include "MpOnline.h"
+#include "ControllerNav.h"
 #include "Config.h"
 #include "main.h"
 #include "LAN.h"
@@ -88,6 +90,8 @@ void LANStartHostDialog::done(int r)
             return;
         }
 
+        MpLanAllowFirewall((void*)winId());
+        MpLanHost();
         lanDlg = LANDialog::openDlg(parentWidget());
 
         auto cfg = Config::GetGlobalTable();
@@ -186,6 +190,7 @@ void LANStartClientDialog::onDirectConnect()
     }
 
     setEnabled(true);
+    MpLanJoin(lan().GetHostAddress());
     lanDlg = LANDialog::openDlg(parentWidget());
     QDialog::done(QDialog::Accepted);
 }
@@ -229,6 +234,7 @@ void LANStartClientDialog::done(int r)
         }
 
         setEnabled(true);
+        MpLanJoin(lan().GetHostAddress());
         lanDlg = LANDialog::openDlg(parentWidget());
 
         auto cfg = Config::GetGlobalTable();
@@ -304,6 +310,7 @@ LANDialog::LANDialog(QWidget* parent) : QDialog(parent), ui(new Ui::LANDialog)
     setAttribute(Qt::WA_DeleteOnClose);
     // the lobby stays open for the whole session — let players minimize it
     setWindowFlag(Qt::WindowMinimizeButtonHint, true);
+    setProperty(kSessionWindow, true);
 
     QStandardItemModel* model = new QStandardItemModel();
     ui->tvPlayerList->setModel(model);
@@ -344,6 +351,7 @@ void LANDialog::done(int r)
             return;
     }
 
+    MpLanStop();
     lan().EndSession();
     setMPInterface(MPInterface_Local);
 

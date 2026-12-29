@@ -462,6 +462,19 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 actOnlineStartClient->setMenuRole(QAction::NoRole);
                 connect(actOnlineStartClient, &QAction::triggered, this, &MainWindow::onOnlineStartClient);
 
+                actOnlineWindow = submenu->addAction("Online game window");
+                actOnlineWindow->setMenuRole(QAction::NoRole);
+                actOnlineWindow->setCheckable(true);
+                connect(actOnlineWindow, &QAction::triggered, this, [this](bool checked)
+                {
+                    if (checked) showOnlineStatus();
+                    else if (onlineStatusDlg) onlineStatusDlg->hide();
+                });
+
+                actOnlineLeave = submenu->addAction("Leave online game");
+                actOnlineLeave->setMenuRole(QAction::NoRole);
+                connect(actOnlineLeave, &QAction::triggered, this, &MainWindow::onOnlineLeave);
+
                 actOnlineCustomRelay = submenu->addAction("Custom Relay Server");
                 actOnlineCustomRelay->setMenuRole(QAction::NoRole);
                 actOnlineCustomRelay->setCheckable(true);
@@ -872,6 +885,11 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
     onUpdateInterfaceSettings();
 
     updateMPInterface(MPInterface::GetType());
+
+    // keeps the Multiplayer menu and the online game window up to date
+    onlineStatusTimer = new QTimer(this);
+    connect(onlineStatusTimer, &QTimer::timeout, this, &MainWindow::updateOnlineStatus);
+    onlineStatusTimer->start(500);
 }
 
 MainWindow::~MainWindow()
@@ -2023,7 +2041,16 @@ void MainWindow::onOnlineStartClient()
         edSrv->setPlaceholderText("relay.example.com:7833");
         form->addRow("Relay server:", edSrv);
     }
-    form->addRow("Room code:", edCode);
+    QPushButton* btnPaste = new QPushButton("Paste", &dlg);
+    btnPaste->setAutoDefault(false);
+    connect(btnPaste, &QPushButton::clicked, edCode, [edCode]()
+    {
+        edCode->setText(QApplication::clipboard()->text().trimmed());
+    });
+    QHBoxLayout* codeRow = new QHBoxLayout();
+    codeRow->addWidget(edCode);
+    codeRow->addWidget(btnPaste);
+    form->addRow("Room code:", codeRow);
 
     QString noteText = "Ask the host for the 5 character room code shown on their screen.";
     if (custom) noteText += " Match the host's relay, or leave it blank for the community one.";
@@ -2035,6 +2062,14 @@ void MainWindow::onOnlineStartClient()
     form->addRow(bb);
     connect(bb, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    // room codes are 5 characters long
+    QPushButton* btnOk = bb->button(QDialogButtonBox::Ok);
+    btnOk->setEnabled(false);
+    connect(edCode, &QLineEdit::textChanged, btnOk, [btnOk](const QString& text)
+    {
+        btnOk->setEnabled(text.trimmed().length() == 5);
+    });
 
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -2048,11 +2083,6 @@ void MainWindow::onOnlineStartClient()
 
     QString name = edName->text().trimmed();
     QString code = edCode->text().trimmed().toUpper();
-    if (code.length() != 5)
-    {
-        QMessageBox::warning(this, "Join Online Game", "Room codes are 5 characters long.");
-        return;
-    }
     if (name.isEmpty()) name = "Player";
 
     MpOnlineTarget target;
@@ -2077,6 +2107,9 @@ void MainWindow::showOnlineStatus()
     {
         onlineStatusDlg = new QDialog(this);
         onlineStatusDlg->setWindowTitle("Online Game");
+        // it sits next to the game, so it mustn't take the keyboard or controller from it
+        onlineStatusDlg->setAttribute(Qt::WA_ShowWithoutActivating);
+        onlineStatusDlg->setProperty(kSessionWindow, true);
         // Make it a real top-level window so it can be minimized.
         onlineStatusDlg->setWindowFlags(Qt::Window
             | Qt::CustomizeWindowHint | Qt::WindowTitleHint
@@ -2103,16 +2136,9 @@ void MainWindow::showOnlineStatus()
             MpOnlineGetStatus(&st);
             if (st.code[0]) QApplication::clipboard()->setText(QString(st.code));
         });
-        connect(stopBtn, &QPushButton::clicked, this, [this]()
-        {
-            MpOnlineStop();
-            updateOnlineStatus();
-        });
+        connect(stopBtn, &QPushButton::clicked, this, &MainWindow::onOnlineLeave);
         connect(hideBtn, &QPushButton::clicked, this, [this]() { onlineStatusDlg->hide(); });
-
-        onlineStatusTimer = new QTimer(onlineStatusDlg);
-        connect(onlineStatusTimer, &QTimer::timeout, this, &MainWindow::updateOnlineStatus);
-        onlineStatusTimer->start(500);
+        for (QPushButton* btn : {copyBtn, stopBtn, hideBtn}) btn->setAutoDefault(false);
     }
 
     updateOnlineStatus();
@@ -2120,12 +2146,40 @@ void MainWindow::showOnlineStatus()
     onlineStatusDlg->raise();
 }
 
-void MainWindow::updateOnlineStatus()
+void MainWindow::onOnlineLeave()
 {
-    if (!onlineStatusLabel) return;
-
     MpOnlineStatus st;
     MpOnlineGetStatus(&st);
+    if (st.mode == 0) return;
+
+    // the default is to stay, in case it was a stray press
+    if (st.peers > 0 && QMessageBox::question(this, "Online Game", "Really leave this online game?",
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+
+    MpOnlineStop();
+    updateOnlineStatus();
+}
+
+void MainWindow::updateOnlineStatus()
+{
+    MpOnlineStatus st;
+    MpOnlineGetStatus(&st);
+
+    if (hasMenu)
+    {
+        // an online game and a LAN game can't run at the same time
+        const bool online = st.mode != 0;
+        const bool lan = MPInterface::GetType() != MPInterface_Local;
+        actOnlineStartHost->setEnabled(!online && !lan);
+        actOnlineStartClient->setEnabled(!online && !lan);
+        actLANStartHost->setEnabled(!online && !lan);
+        actLANStartClient->setEnabled(!online && !lan);
+        actOnlineLeave->setEnabled(online);
+        actOnlineWindow->setChecked(onlineStatusDlg && onlineStatusDlg->isVisible());
+        actOnlineWindow->setEnabled(online || actOnlineWindow->isChecked());
+    }
+
+    if (!onlineStatusLabel) return;
 
     QString s;
     if (st.mode == 1)
@@ -2145,8 +2199,8 @@ void MainWindow::updateOnlineStatus()
     else
     {
         s = "Online - not connected";
+        if (st.text[0]) s += QString(": %1").arg(st.text);
     }
-    if (st.pending) s += "\nStarting: waiting for emulation to run.";
 
     // Roster: names arrive as soon as players connect.
     QString roster;
@@ -2189,8 +2243,7 @@ void MainWindow::updateMPInterface(MPInterfaceType type)
 
     bool enable = (type == MPInterface_Local);
     actMPNewInstance->setEnabled(enable);
-    actLANStartHost->setEnabled(enable);
-    actLANStartClient->setEnabled(enable);
+    updateOnlineStatus();
     /*actNPStartHost->setEnabled(enable);
     actNPStartClient->setEnabled(enable);
     actNPTest->setEnabled(enable);*/
@@ -3069,6 +3122,11 @@ void MainWindow::showGameMenu()
         subtitle = "No game running";
     }
 
+    MpOnlineStatus online;
+    MpOnlineGetStatus(&online);
+    if (online.mode != 0 && online.code[0])
+        subtitle += QString("\nRoom code: %1").arg(online.code);
+
     acquireOverlayPause();
 
     gameMenu->setContext(inGame && !libraryShown, !emuThread->emuIsRunning(), icon, title, subtitle);
@@ -3098,7 +3156,14 @@ void MainWindow::onMenuHotkey()
 {
     // the hotkey is broadcast to every window of the instance: only the one
     // the player is looking at reacts, and never under a dialog
-    if (!gameMenu || !isActiveWindow()) return;
+    if (!gameMenu) return;
+    if (!isActiveWindow())
+    {
+        // (or at our online game window or LAN lobby, next to the game)
+        QWidget* other = QApplication::activeWindow();
+        if (!other || other->parentWidget() != this || !other->property(kSessionWindow).toBool()) return;
+        activateWindow();
+    }
     if (QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
 
     toggleGameMenu();

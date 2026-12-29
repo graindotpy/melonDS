@@ -101,7 +101,11 @@ bool ControllerNav::shouldNavigate() const
 
     MainWindow* owner = owningMainWindow(active->window() == active ? active->parentWidget() : active);
     if (owner == window)
-        return true;
+    {
+        // the online game window and the LAN lobby stay open next to the running
+        // game: the controller plays the game then, and mustn't press "Leave"
+        return !(active->property(kSessionWindow).toBool() && window->getEmuInstance()->getEmuThread()->emuIsRunning());
+    }
 
     // a window that doesn't belong to any emulator window: the first one takes it
     return !owner && window->getWindowID() == 0 && window->getEmuInstance()->getInstanceID() == 0;

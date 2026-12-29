@@ -33,6 +33,8 @@
 #include <string>
 #include <thread>
 
+#include <SDL2/SDL.h>
+
 #include "EmuInstance.h"
 #include "MpOnline.h"
 #include "NDS.h"
@@ -108,12 +110,26 @@ static QString runCommand(const QStringList& a)
         }
         return "ERR no such action";
     }
+    if (cmd == "open" && a.size() == 2)
+    {
+        QString error;
+        if (!thread->bootROM(QStringList{a[1]}, error)) return "ERR " + error;
+        thread->emuRun();
+        return "ok";
+    }
     if (cmd == "hasaction" && a.size() >= 2)
     {
         const QString text = a.mid(1).join(' ');
         for (QAction* act : win->findChildren<QAction*>())
             if (act->text().remove('&') == text) return "1";
         return "0";
+    }
+    if (cmd == "enabled" && a.size() >= 2)
+    {
+        const QString text = a.mid(1).join(' ');
+        for (QAction* act : win->findChildren<QAction*>())
+            if (act->text().remove('&') == text) return act->isEnabled() ? "1" : "0";
+        return "ERR no such action";
     }
     if (cmd == "menukey") { QMetaObject::invokeMethod(win, "onMenuHotkey"); return "ok"; }
     if (cmd == "overlay") return win->isOverlayActive() ? "1" : "0";
@@ -123,6 +139,31 @@ static QString runCommand(const QStringList& a)
         inst->fastForwardToggled = (a[1] == "1");
         return "ok";
     }
+    if (cmd == "pad" && a.size() == 3)
+    {
+        // a pretend controller, plugged in on first use
+        static SDL_Joystick* pad = nullptr;
+        if (!pad)
+        {
+            int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 0, 12, 0);
+            if (index < 0 || !(pad = SDL_JoystickOpen(index))) return "ERR no controller";
+        }
+        SDL_JoystickSetVirtualButton(pad, a[1].toInt(), a[2] == "1" ? SDL_PRESSED : SDL_RELEASED);
+        return "ok";
+    }
+    if (cmd == "gameinput") return QString::number(0x3FF & ~inst->getNDS()->KeyInput, 16);
+    if (cmd == "activate" && a.size() >= 2)
+    {
+        for (QWidget* w : QApplication::topLevelWidgets())
+        {
+            if (!w->isVisible() || w->windowTitle() != a.mid(1).join(' ')) continue;
+            w->activateWindow();
+            return "ok";
+        }
+        return "ERR no such window";
+    }
+    if (cmd == "active")
+        return QApplication::activeWindow() ? QApplication::activeWindow()->windowTitle() : "";
     if (cmd == "windows")
     {
         QStringList out;

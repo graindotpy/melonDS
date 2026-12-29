@@ -39,6 +39,9 @@ class QWidget;
 //   B         back (Escape)
 //   Start     confirm (Enter, i.e. the dialog's default button)
 //   L / R     previous / next tab, or previous / next control
+// Dynamic property (bool) of a window that stays open while the game is played
+inline constexpr const char* kSessionWindow = "sessionWindow";
+
 class ControllerNav : public QObject
 {
     Q_OBJECT
