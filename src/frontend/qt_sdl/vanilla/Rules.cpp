@@ -45,6 +45,7 @@ constexpr u32 kSaveData = 0x021C0794;       // SaveData*
 constexpr u32 kLookMs = 500;                // between two looks at the party and the boxes
 constexpr u32 kBusyMs = 2000;               // in a battle, a menu, or at the PC
 constexpr u32 kSplitMs = 10000;             // how long a pair is apart before we say so
+constexpr u32 kWaitMs = 10000;              // for the friend's Poke Balls, before we say so
 constexpr u32 kReminderMs = 600000;
 constexpr u32 kShowMs = 2400;               // a line on the screen is gone after 2.5 s,
 constexpr u32 kResendMs = 3000;             // if they still don't have what we sent
@@ -61,7 +62,7 @@ void Add(u8* bits, int n) { bits[n >> 3] |= (u8)(1 << (n & 7)); }
 
 // What a player tells the other one: this, and then a KeyName for each key they have
 constexpr u32 kMagic = 0x31524C53;          // "SLR1". The number changes with the layout
-enum { kArmed = 1, kBound = 2, kBusy = 4 };
+enum { kArmed = 1, kBound = 2, kBusy = 4, kFree = 8 };    // kFree: bound, but would take a new friend
 struct State
 {
     u32 magic;
@@ -114,8 +115,9 @@ public:
             {kNewFriend, "Link this save with a different friend", {}, 0},
         };
     }
-    // Going back would bring back the dead
-    bool BlocksSavestates(const Link&) const override { return true; }
+    // Going back would bring back the dead. A savestate replaces the save, too, so
+    // not before we know what is in it
+    bool BlocksSavestates(const Link&) const override { return save != RULES_SAVE_PLAIN; }
 
     void Reset(Context& c) override
     {
@@ -163,9 +165,11 @@ private:
     void AreaNames(Context& c);
 
     u32 At(u32 offset) const { return box + offset; }
-    std::string NameOf(u32 pid) const;
+    std::string NameOf(u32 pid, u32 species) const;
+    bool PartnerDied(const SavedPokemon& p) const;
 
     u32 box = 0;                // RulesBox
+    u32 save = RULES_SAVE_UNKNOWN;
     bool toldBadSave = false;
 
     // us
@@ -174,6 +178,9 @@ private:
     Names names;
     std::vector<SavedPokemon> mons;
     Keys died = {};             // of own.dead, those that the save's record has
+    Keys deadTraded = {};       // of own.dead, those that came from the friend
+    Keys several = {};          // more than one of ours, so nobody can say which is linked: none
+    Keys toldSeveral = {};
     bool switched = false;
     u32 lookedAt = 0, changes = 0, freeFrames = 0, lastFree = 0;
     bool allDead = false;
@@ -186,6 +193,7 @@ private:
     bool compared = false;      // before is about these same two
     State before = {}, ownBefore = {};
     std::string said;           // the last SayOnce
+    u32 waitingSince = 0;       // for Poke Balls, 0 if we don't
 
     u32 seq = 0;                // of the orders we last gave
 
@@ -208,6 +216,7 @@ void Rules::Frame(Context& c)
         toldBadSave = true;
         Say(c, "Soul link: the record in this save is damaged or from another version, so the rules are off.");
     }
+    save = c.Read32(At(offsetof(RulesBox, save)));
     Events(c);
     if (ready == RULES_READY)
     {
@@ -244,9 +253,9 @@ void Rules::Frame(Context& c)
 // any of this
 bool Rules::Look(Context& c)
 {
-    RulesSave save;
+    RulesSave save;             // all zero until the rules start in it
     const u32 at = c.Read32(kSaveData);
-    if (!c.Read(at + RULES_SAVE_OFFSET, &save, sizeof(save)) || save.magic != RULES_SAVE_MAGIC) return false;
+    if (!c.Read(at + RULES_SAVE_OFFSET, &save, sizeof(save)) || (save.magic && save.magic != RULES_SAVE_MAGIC)) return false;
 
     State s = {};
     std::vector<SavedPokemon> now;
@@ -261,6 +270,13 @@ bool Rules::Look(Context& c)
     memcpy(s.dead.data(), save.died, sizeof(save.died));
     died = s.dead;
     switched = save.flags & RULES_SWITCHED;
+    if ((s.flags & kBound) && !switched && c.Setting(kNewFriend)) s.flags |= kFree;
+
+    // Two that a player caught in the same area: from before the rules were on
+    several = deadTraded = {};
+    std::map<std::pair<u32, int>, u32> first;
+    for (const SavedPokemon& p : now)
+        if (p.key && first.emplace(std::make_pair(p.otid, p.key), p.pid).first->second != p.pid) Add(several.data(), p.key);
 
     names.clear();
     bool living = false, livingInBox = false, any = false;
@@ -270,7 +286,8 @@ bool Rules::Look(Context& c)
         any |= inParty && !p.egg;
         living |= inParty && alive;
         livingInBox |= !inParty && alive;
-        if (!p.key) continue;
+        if (!p.key || Has(several.data(), p.key)) continue;
+        if (p.dead && p.otid != s.trainer) Add(deadTraded.data(), p.key);
         Add(p.dead ? s.dead.data() : inParty ? s.party.data() : s.box.data(), p.key);
         if (!p.dead || !names.count(p.key)) names[p.key] = p.name;
     }
@@ -344,27 +361,30 @@ void Rules::Receive(Context& c, int role, const u8* data, u32 len)
 // Pokemon die for the friend's only once both saves name each other
 Rules::Relation Rules::RelationTo(Context& c, const State& f)
 {
-    if (!(own.flags & kArmed) || !(f.flags & kArmed)) return Relation::Waiting;     // one has no Poke Balls yet
     if (f.trainer == own.trainer)
     {
         SayOnce(c, "Soul link: your friend plays a copy of your own save, so the rules can't link you.");
         return Relation::None;
     }
     const bool bound = own.flags & kBound, theirsBound = f.flags & kBound;
-    if (bound && own.friend_ != f.trainer)
+    const bool armed = (own.flags & kArmed) && (f.flags & kArmed);      // or one has no Poke Balls yet
+    const bool another = bound && own.friend_ != f.trainer;
+    if (another && !(own.flags & kFree))
     {
-        // The setting is good for one new friend. Then it has to be off once
-        if (c.Setting(kNewFriend) && !switched) return Relation::Switch;
         SayOnce(c, "Soul link: this save is linked with another friend's save, so the rules wait.");
         return Relation::None;
     }
-    if (theirsBound && f.friend_ != own.trainer)
+    if (theirsBound && f.friend_ != own.trainer && !(f.flags & kFree))
     {
         SayOnce(c, "Soul link: your friend's save is linked with another player's, so the rules wait.");
         return Relation::None;
     }
+    if (!armed) return Relation::Waiting;
+    // The setting is good for one new friend. Then it has to be off once
+    if (another) return Relation::Switch;
     if (!bound) return Relation::Bind;
-    return theirsBound ? Relation::Linked : Relation::Waiting;
+    // Theirs may still name another one, if they're about to switch
+    return theirsBound && f.friend_ == own.trainer ? Relation::Linked : Relation::Waiting;
 }
 
 // looked: own is as the game has it right now
@@ -378,6 +398,14 @@ void Rules::Compare(Context& c, bool looked)
     else if (it != others.end())
         relation = RelationTo(c, it->second.state);
 
+    // The rules start in a save only with a friend that it can be linked with
+    const u32 here = relation != Relation::None;
+    if (c.Read32(At(offsetof(RulesBox, friendHere))) != here) c.Write32(At(offsetof(RulesBox, friendHere)), here);
+    if (relation != Relation::Waiting || (own.flags & it->second.state.flags & kArmed)) waitingSince = 0;
+    else if (!waitingSince) waitingSince = c.NowMs() | 1;
+    else if ((int)(c.NowMs() - waitingSince) >= (int)kWaitMs)
+        SayOnce(c, "Soul link: the rules start when you and your friend both have Poke Balls.");
+
     if (looked) GiveOrders(c, it != others.end() ? &it->second.state : nullptr, relation);
     if (relation != Relation::Linked)
     {
@@ -389,8 +417,15 @@ void Rules::Compare(Context& c, bool looked)
     if (c.Setting(kWarnSplit)) WarnSplit(c, it->second);
 }
 
+// Both of a pair can be in the same save, after a trade
+bool Rules::PartnerDied(const SavedPokemon& p) const
+{
+    return Has(p.otid == own.trainer ? deadTraded.data() : own.dead.data(), p.key);
+}
+
 void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
 {
+    if (!(own.flags & kArmed)) return;
     if (seq != c.Read32(At(offsetof(RulesBox, done)))) return;      // it's still busy with the last ones
 
     RulesOrders o = {};
@@ -399,7 +434,7 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
     for (const SavedPokemon& p : mons)
     {
         if (!p.key) continue;
-        if (p.dead && !Has(died.data(), p.key))
+        if (p.dead && !Has(died.data(), p.key) && !Has(several.data(), p.key))
         {
             Add(o.died, p.key);
             any = true;
@@ -443,9 +478,8 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
         }
         for (const SavedPokemon& p : mons)
         {
-            if (!p.key || p.dead || p.egg || o.kills == RULES_KILLS) continue;
-            // The second: both of a pair are ours, after a trade
-            if (!f.Gone(p.key) && !Has(own.dead.data(), p.key)) continue;
+            if (!p.key || p.dead || p.egg || Has(several.data(), p.key) || o.kills == RULES_KILLS) continue;
+            if (!f.Gone(p.key) && !PartnerDied(p)) continue;
             o.kill[o.kills++] = {p.pid, p.otid};
             any = true;
         }
@@ -457,15 +491,34 @@ void Rules::GiveOrders(Context& c, const State* theirs, Relation relation)
     c.Write32(at, ++seq);
 }
 
-std::string Rules::NameOf(u32 pid) const
+std::string Rules::NameOf(u32 pid, u32 species) const
 {
-    for (const SavedPokemon& p : mons) if (p.pid == pid && !p.name.empty()) return p.name;
-    return "A Pokemon";
+    std::string name = "A Pokemon";
+    for (const SavedPokemon& p : mons)
+    {
+        if (p.pid != pid || p.name.empty()) continue;
+        name = p.name;
+        if (p.species == species) break;        // or it has just evolved
+    }
+    return name;
 }
 
 void Rules::Tell(Context& c, const Friend& theirs)
 {
     const State& f = theirs.state;
+    int count = 0, which = 0;
+    for (int key = 1; key < kKeyCount; key++)
+    {
+        if (!Has(several.data(), key) || Has(toldSeveral.data(), key)) continue;
+        Add(toldSeveral.data(), key);
+        count++;
+        which = key;
+    }
+    if (count == 1 && which < kKeyAreas)
+        Say(c, "Soul link: you have more than one Pokemon from {area}, so those aren't linked.", which);
+    else if (count)
+        Say(c, "Soul link: you have more than one Pokemon from the same place, " + std::to_string(count)
+            + (count == 1 ? " time" : " times") + ". Those aren't linked.");
     if (!compared)
     {
         SayOnce(c, "Soul link: you and your friend are linked.");
@@ -585,18 +638,18 @@ void Rules::Event(Context& c, const RulesEvent& e)
         Say(c, "Soul link: no catch, so {area} is lost for you and your friend.", e.area);
         break;
     case RULES_EV_FAINTED:
-        Say(c, "Soul link: " + NameOf(e.pid) + " died.");
+        Say(c, "Soul link: " + NameOf(e.pid, e.area) + " died.");
         break;
     case RULES_EV_KILLED:
         for (const SavedPokemon& p : mons)
         {
-            if (p.pid != e.pid || Has(toldGone.data(), p.key)) continue;
+            if (p.pid != e.pid || !p.key || Has(toldGone.data(), p.key)) continue;
             Add(toldGone.data(), p.key);
             Say(c, "Soul link: your " + p.name + " is dead, because your friend lost its partner.");
         }
         break;
     case RULES_EV_BURIED:
-        Say(c, "Soul link: " + NameOf(e.pid) + " is in PC box " + std::to_string(e.value + 1) + " now.");
+        Say(c, "Soul link: " + NameOf(e.pid, e.area) + " is in PC box " + std::to_string(e.value + 1) + " now.");
         break;
     case RULES_EV_REFUSED:
         Say(c, "Soul link: no catching in {area} any more.", e.area);

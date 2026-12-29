@@ -38,7 +38,7 @@ typedef struct { uint32_t words[34]; } BoxMon;  // and as it is in a box
 #define StringIn      ((void (*)(void* string, const uint16_t* text))VP_FN(0x02023D28))
 
 enum { SPECIES = 5, HELD_ITEM = 6, OT_ID = 7, IS_EGG = 76, MARK = 114, HP = 163, MAX_HP = 164 };
-enum { CHATOT = 441, POCKET_BALLS = 2, HEAP_FIELD2 = 11, NARC_TEXT = 26, TEXT_LOCATIONS = 433 };
+enum { SHEDINJA = 292, CHATOT = 441, POCKET_BALLS = 2, HEAP_FIELD2 = 11, NARC_TEXT = 26, TEXT_LOCATIONS = 433 };
 enum { BOXES = 18, SLOTS = 30, FIRST_GRAVE = 14 };
 
 // FieldBattleDTO.battleType, whole or in parts
@@ -105,11 +105,14 @@ static uint32_t checksum(const RulesSave* s)
 
 static void changed(void)
 {
+    kept()->magic = RULES_SAVE_MAGIC;
+    kept()->version = RULES_SAVE_VERSION;
     kept()->crc = (uint16_t)checksum(kept());
     box.changes++;
 }
 
-// Whether the rules can go by what is in the save. Starts it for a new one.
+// Whether the rules can go by what is in the save. All zero is a save in which
+// they haven't started, and it stays like that until they do.
 static int ready(void)
 {
     const uint8_t* save = SAVE_DATA;
@@ -124,21 +127,19 @@ static int ready(void)
         const uint32_t* p = (const uint32_t*)s;
         const uint32_t* end = (const uint32_t*)(s + 1);
         while (p < end && !*p) p++;
-        if (p == end)
-        {
-            s->magic = RULES_SAVE_MAGIC;
-            s->version = RULES_SAVE_VERSION;
-            changed();
-        }
+        if (p == end) { box.ready = RULES_READY; return 1; }
     }
     box.ready = (s->magic == RULES_SAVE_MAGIC && s->version == RULES_SAVE_VERSION && s->crc == checksum(s))
         ? RULES_READY : RULES_BAD_SAVE;
     return box.ready == RULES_READY;
 }
 
+static int isArmed(void) { return kept()->magic == RULES_SAVE_MAGIC && (kept()->flags & RULES_ARMED); }
+
+// Somebody who plays alone may not even know that the rules are on
 static void arm(void* bag)
 {
-    if ((kept()->flags & RULES_ARMED) || !HasItems(bag, POCKET_BALLS)) return;
+    if ((kept()->flags & RULES_ARMED) || !box.friendHere || !HasItems(bag, POCKET_BALLS)) return;
     kept()->flags |= RULES_ARMED;
     changed();
 }
@@ -163,7 +164,8 @@ static void battleStarts(const uint32_t* dto)
     battle.counts = kept()->flags & RULES_ARMED;
     if (!countsAsEncounter(type) || battle.area == 0 || battle.area >= RULES_AREAS) return;
 
-    if (has(kept()->used, battle.area)) battle.meaning = RULES_USED;
+    if (!battle.counts) battle.meaning = RULES_NO_BALLS;
+    else if (has(kept()->used, battle.area)) battle.meaning = RULES_USED;
     else if (has(kept()->lost, battle.area)) battle.meaning = RULES_LOST;
     else if (type == SAFARI || HasItems((void*)dto[DTO_BAG], POCKET_BALLS)) battle.meaning = RULES_ENCOUNTER;
     else battle.meaning = RULES_NO_BALLS;
@@ -194,6 +196,7 @@ static void frame(void)
     const uint32_t* fs = FIELD_SYSTEM;
     const uint32_t* child = 0;
     const uint32_t* dto = 0;
+    if (isMain(SAVE_DATA)) box.save = isArmed() ? RULES_SAVE_ARMED : RULES_SAVE_PLAIN;
     if (isMain(fs) && isMain((void*)fs[FS_PROCESSES])) child = (const uint32_t*)((const uint32_t*)fs[FS_PROCESSES])[1];
     if (isMain(child) && child[1] == BATTLE_MAIN) dto = (const uint32_t*)child[6];
     if (!isMain(dto)) return;
@@ -227,7 +230,7 @@ static void afterBattle(const uint32_t* dto, uint32_t* fs)
             Mon* mon = PartyMon(party, i);
             if (!(battle.fainted >> i & 1) || GetValue(mon, MARK, 0) == RULES_DEAD) continue;
             SetValue(mon, MARK, &mark);
-            tell(RULES_EV_FAINTED, 0, 0, mon->words[0]);
+            tell(RULES_EV_FAINTED, GetValue(mon, SPECIES, 0), 0, mon->words[0]);
             box.changes++;
         }
         if (battle.meaning == RULES_ENCOUNTER)
@@ -346,7 +349,7 @@ static void bury(uint8_t* save, int map)
         {
             PartyRemove(party, i);
             if (!PartyHas(party, CHATOT)) ResetChatot(SaveChatot(save));    // as the PC does
-            tell(RULES_EV_BURIED, 0, where, copy.words[0]);
+            tell(RULES_EV_BURIED, GetBoxValue(&copy, SPECIES, 0), where, copy.words[0]);
             box.changes++;
         }
         else if (GetValue(mon, HP, 0) != 0)
@@ -357,6 +360,7 @@ static void bury(uint8_t* save, int map)
     }
 }
 
+// Never a Shedinja: it isn't linked, but has all the numbers of the one that is
 static void kill(uint8_t* save, uint32_t pid, uint32_t otid)
 {
     const uint16_t mark = RULES_DEAD;
@@ -367,28 +371,30 @@ static void kill(uint8_t* save, uint32_t pid, uint32_t otid)
     for (i = PartyCount(party) - 1; i >= 0; i--)
     {
         Mon* mon = PartyMon(party, i);
-        if (mon->words[0] != pid || GetValue(mon, OT_ID, 0) != otid || GetValue(mon, IS_EGG, 0) || isDead(mon)) continue;
+        if (mon->words[0] != pid || GetValue(mon, OT_ID, 0) != otid || GetValue(mon, IS_EGG, 0) || isDead(mon)
+            || GetValue(mon, SPECIES, 0) == SHEDINJA) continue;
         SetValue(mon, MARK, &mark);
-        tell(RULES_EV_KILLED, 0, 0, pid);
+        tell(RULES_EV_KILLED, GetValue(mon, SPECIES, 0), 0, pid);
         box.changes++;
     }
     for (b = 0; b < BOXES; b++) for (s = 0; s < SLOTS; s++)
     {
         BoxMon* mon = MonInBox(boxes, b, s);
         BoxMon copy;
+        uint32_t species;
         int k;
-        if (mon->words[0] != pid || GetBoxValue(mon, SPECIES, 0) == 0 || GetBoxValue(mon, OT_ID, 0) != otid
+        if (mon->words[0] != pid || (species = GetBoxValue(mon, SPECIES, 0)) == 0 || species == SHEDINJA || GetBoxValue(mon, OT_ID, 0) != otid
             || GetBoxValue(mon, IS_EGG, 0) || GetBoxValue(mon, MARK, 0) == RULES_DEAD) continue;
         SetBoxValue(mon, MARK, &mark);
         BoxesChanged();
-        tell(RULES_EV_KILLED, 0, 0, pid);
+        tell(RULES_EV_KILLED, species, 0, pid);
         box.changes++;
         if (b >= FIRST_GRAVE) continue;
         for (k = 0; k < 34; k++) copy.words[k] = mon->words[k];
         k = storeDead(boxes, &copy, BOXES);
         if (k < 0) continue;                // the graveyard is full: it stays where it is
         ClearInBox(boxes, b, s);
-        tell(RULES_EV_BURIED, 0, k, pid);
+        tell(RULES_EV_BURIED, species, k, pid);
     }
 }
 
@@ -474,7 +480,10 @@ static void field(void* fieldSystem)
     map = *(const int*)fs[FS_LOCATION];
     box.area = AreaOfMap(map);
 
-    if (box.orders.seq != box.done)
+    // Before the rules start in it, nothing here touches the save. Even looking
+    // for the dead would: the game takes a Pokemon's encryption off for that
+    if (!isArmed()) box.done = box.orders.seq;
+    else if (box.orders.seq != box.done)
     {
         follow(save, &box.orders);
         bury(save, map);

@@ -29,14 +29,14 @@
 
 enum    // RulesSave.flags
 {
-    RULES_ARMED = 1,    // the player has had a Poke Ball. Nothing counts before that
+    RULES_ARMED = 1,    // has had a Poke Ball while a friend was there. Nothing counts before that
     RULES_BOUND = 2,    // friend is set
     RULES_SWITCHED = 4  // the setting for a different friend has done its work
 };
 
 typedef struct
 {
-    uint32_t magic;     // 0: not used yet
+    uint32_t magic;     // 0: not used yet, like all the rest. Only arming starts it
     uint16_t crc;       // of all that follows
     uint8_t version;
     uint8_t flags;
@@ -58,6 +58,13 @@ enum    // RulesBox.ready
     RULES_NOT_YET = 0,
     RULES_READY = 1,
     RULES_BAD_SAVE = 2      // there's something else in those bytes, or they're damaged: hands off
+};
+
+enum    // RulesBox.save
+{
+    RULES_SAVE_UNKNOWN = 0, // the game hasn't read it yet
+    RULES_SAVE_PLAIN = 1,   // the rules haven't started in it
+    RULES_SAVE_ARMED = 2
 };
 
 enum    // a wild battle's meaning
@@ -82,7 +89,7 @@ enum    // RulesEvent.type
 typedef struct
 {
     uint16_t type;
-    uint16_t area;
+    uint16_t area;          // or, for those with a pid, its species: Shedinja has Ninjask's pid
     uint32_t value;
     uint32_t pid;
 } RulesEvent;
@@ -110,6 +117,7 @@ typedef struct
 {
     // written by the game's half
     uint32_t ready;
+    uint32_t save;          // from the title screen on
     uint32_t freeFrames;    // overworld frames in which the player could walk
     uint32_t changes;       // goes up with every change to the save
     uint32_t done;          // the last orders.seq carried out
@@ -121,6 +129,7 @@ typedef struct
     uint16_t name[RULES_NAME];      // in the game's characters, 0xFFFF ends it
     // written by the emulator's half
     uint32_t nameWanted;
+    uint32_t friendHere;    // 1: with the rules on, and this save could be linked with theirs
     RulesOrders orders;
 } RulesBox;
 

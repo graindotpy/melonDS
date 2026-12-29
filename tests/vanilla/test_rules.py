@@ -12,6 +12,7 @@ DEAD = 0xD1ED
 ROUTE_201, ROUTE_202, ROUTE_203 = 16, 17, 18
 STARTER = (16, 24)                      # met there, and as a gift
 BIDOOF, STARLY, SHINX, TURTWIG, CHIMCHAR, MUNCHLAX, MAGIKARP = 399, 396, 403, 387, 390, 446, 129
+NINJASK, SHEDINJA = 291, 292
 YOUNGSTER = 2                           # Tristan, with a Lv 5 Burmy
 CHERYL = 608
 LABELS = {ROUTE_202: ("MAP_HEADER_ROUTE_202", 170, 830), ROUTE_203: ("MAP_HEADER_ROUTE_203", 210, 750)}
@@ -87,6 +88,17 @@ def seal(game, raw):
     game.write(save_data(game) + SAVE_AT, bytes(raw))
 
 
+def armed(game, *used):
+    """As if a friend had been there: the rules start in its save"""
+    raw = bytearray(SAVE_SIZE)
+    raw[:4], raw[6], raw[7] = b"SLLK", 1, 1
+    for area in used:
+        raw[12 + area // 8] |= 1 << area % 8
+    seal(game, raw)
+    game.run(60)
+    return game
+
+
 def trainer_id(game): return game.u32(save_data(game) + 0x8C)
 
 
@@ -98,7 +110,7 @@ def agent(game):
         game.install_agent()
 
 
-def give(game, species, level=20, met=None, item=None, box=None):
+def give(game, species, level=20, met=None, item=None, box=None, trainer=None):
     """A Pokemon that was caught at met, an area or (area, terrain)"""
     save = game.call("SaveData_Ptr")
     mon = game.call("Pokemon_New", 11)
@@ -106,6 +118,11 @@ def give(game, species, level=20, met=None, item=None, box=None):
     area, terrain = met if isinstance(met, tuple) else (met or 0, 2)
     if area:
         game.call("Pokemon_SetCatchData", mon, game.call("SaveData_GetTrainerInfo", save), 4, area, terrain, 11)
+    if trainer:
+        spare = game.call("Heap_Alloc", 11, 4)
+        game.w32(spare, trainer)
+        game.call("Pokemon_SetValue", mon, 7, spare)
+        game.call("Heap_Free", spare)
     if item:
         spare = game.call("Heap_Alloc", 11, 4)
         game.w32(spare, enum("items")[item])
@@ -117,6 +134,21 @@ def give(game, species, level=20, met=None, item=None, box=None):
         game.call("SaveData_SetFullSaveRequired")
     else:
         assert game.call("Party_AddPokemon", game.call("SaveData_GetParty", save), mon)
+    game.call("Heap_Free", mon)
+
+
+def shed(game, slot):
+    """The Shedinja that comes along when a Nincada evolves: a copy with another species"""
+    agent(game)
+    mon = game.call("Pokemon_New", 11)
+    game.write(mon, game.read(game.call("Party_GetPokemonBySlotIndex", party_at(game), slot), 236))
+    spare = game.call("Heap_Alloc", 11, 4)
+    game.w32(spare, SHEDINJA)
+    game.call("Pokemon_SetValue", mon, 5, spare)
+    game.call("Pokemon_SetValue", mon, 179, 0)          # its name
+    game.call("Pokemon_CalcLevelAndStats", mon)
+    assert game.call("Party_AddPokemon", party_at(game), mon)
+    game.call("Heap_Free", spare)
     game.call("Heap_Free", mon)
 
 
@@ -374,7 +406,7 @@ class Encounters(Rules):
 
     def test_safari(self):
         """Safari Balls aren't in the bag. They miss when they shouldn't be thrown"""
-        game = start(1)
+        game = armed(start(1))
         flee(game)
         in_the_grass(game, safari=True)
         for _ in range(8):
@@ -495,6 +527,76 @@ class Deaths(Rules):
             self.alive(game, SHINX)
         self.said(b, "your friend's TURTWIG died, and your TURTWIG with it")
         self.assertEqual(b.u8(save_data(b) + 0xC), 1)       # or the game wouldn't save the boxes
+
+    def test_two_from_one_area(self):
+        """Caught before the rules were on. Nobody can say which is linked, so none is"""
+        two = {"mons": ((SHINX, 30, ROUTE_202), (BIDOOF, 30, ROUTE_202), (STARLY, 30, None))}
+        self.link(two, LINKED)
+        a, b = self.a, self.b
+        self.pair.run(300)
+        self.said(a, "you have more than one Pokemon from Route 202, so those aren't linked")
+        lose_first(a)
+        self.pair.run(600)
+        self.dead_in(a, SHINX, 15)
+        self.alive(a, BIDOOF)
+        self.alive(b, SHINX)
+        self.assertEqual(Record(b).lost, set())
+        lose_first(b)
+        self.pair.run(600)
+        self.dead_in(b, SHINX, 15)
+        self.alive(a, BIDOOF)
+        lines = [line for line in a.shown() if "more than one" in line]
+        self.assertEqual(len(lines), 2)         # each is shown twice, to be read
+
+    def test_shedinja_faints(self):
+        """It has 1 HP, and all that its Ninjask has. That one is linked, but not with it"""
+        self.link({"mons": ((NINJASK, 30, ROUTE_202), (STARLY, 30, None))}, LINKED)
+        a, b = self.a, self.b
+        shed(a, 0)
+        swap(a, 0, 2)
+        self.pair.run(300)
+        self.assertEqual(find(a, NINJASK).pid, find(a, SHEDINJA).pid)
+        lose_first(a)
+        self.pair.run(600)
+        self.dead_in(a, SHEDINJA, 15)
+        self.alive(a, NINJASK)
+        self.alive(b, SHINX)
+        self.said(a, "SHEDINJA died")
+        self.said(a, "SHEDINJA is in PC box 15 now")
+        self.assertFalse([line for line in a.shown() if "more than one" in line])
+
+    def test_shedinja_stays(self):
+        """The partner of its Ninjask dies"""
+        self.link({"mons": ((NINJASK, 30, ROUTE_202), (STARLY, 30, None))}, LINKED)
+        a, b = self.a, self.b
+        shed(a, 0)
+        shed(a, 0)
+        to_box(a, 3, 2)
+        lose_first(b)
+        self.pair.run(600)
+        self.dead_in(a, NINJASK, 15)
+        self.assertEqual([(mon.dead, mon.where) for mon in party(a) + boxes(a) if mon.species == SHEDINJA],
+                         [(False, -1), (False, 2)])
+
+    def test_both_of_a_pair_in_one_save(self):
+        """After a trade. Whichever dies, the other one goes too"""
+        for first in (SHINX, BIDOOF):
+            with self.subTest(first):
+                self.link({"mons": ((STARLY, 30, None),)}, {"mons": ((STARLY, 30, None),)})
+                a = self.a
+                agent(a)
+                give(a, SHINX, 30, ROUTE_202)
+                give(a, BIDOOF, 30, ROUTE_202, trainer=trainer_id(self.b))
+                self.pair.run(100)
+                self.assertFalse([line for line in a.shown() if "more than one" in line])
+                swap(a, 0, 1 if first == SHINX else 2)
+                swap(a, 1, 2) if party(a)[1].species != STARLY else None
+                lose_first(a)
+                self.pair.run(300)
+                self.dead_in(a, SHINX, 15)
+                self.dead_in(a, BIDOOF, 15)
+                self.alive(a, STARLY)
+                self.pair.close()
 
     def test_mail(self):
         self.link(LINKED, {"mons": ((STARLY, 30, None),)})
@@ -701,8 +803,7 @@ class Records(Rules):
         self.said(b, "this save is linked with another friend's save")
 
     def test_caught_before_the_rules_were_on(self):
-        self.link({"mons": ((SHINX, 30, ROUTE_202), (STARLY, 30, None))}, connect=False)
-        self.a.run(60)
+        self.link({"mons": ((SHINX, 30, ROUTE_202), (STARLY, 30, None))})
         self.assertEqual(Record(self.a).used, {ROUTE_202})
         flee(self.a)
         self.assertEqual(Record(self.a).failed, set())
@@ -774,8 +875,7 @@ class Records(Rules):
     def test_new_friend(self):
         self.link(LINKED, LINKED, connect=False)
         a, b = self.a, self.b
-        for game in (a, b):
-            game.run(40)
+        armed(a, ROUTE_202)
         record = bytearray(Record(a).raw)
         record[7] |= 2
         record[8:12] = b"\1\2\3\4"         # somebody else
@@ -802,6 +902,48 @@ class Records(Rules):
         a.continue_game()
         a.run(60)
         self.assertEqual(Record(a).flags, 3)
+
+    def test_a_new_friend_who_has_another(self):
+        """The setting isn't used up by somebody who can't be linked. If both have it on, they can"""
+        self.link(LINKED, LINKED, connect=False)
+        a, b = self.a, self.b
+        for game in (a, b):
+            armed(game, ROUTE_202)
+            record = bytearray(Record(game).raw)
+            record[7] |= 2
+            record[8:12] = b"\1\2\3\4"
+            seal(game, record)
+        free = dict(RULES, **{"Vanilla.RulesNewFriend": 1})
+        chips = self.chip(a), self.chip(b)
+        records = Record(a).raw, Record(b).raw
+        a.restart(chips[0], free)
+        self.reload("b", chips[1])
+        a.continue_game()
+        self.pair.connect()
+        self.pair.run(400)
+        self.assertEqual((Record(a).raw, Record(b).raw), records)
+        self.said(a, "your friend's save is linked with another player's")
+        self.said(b, "this save is linked with another friend's save")
+        b.restart(chips[1], free)
+        b.continue_game()
+        self.pair.run(400)
+        for one, other in ((a, b), (b, a)):
+            self.assertEqual((Record(one).friend, Record(one).flags), (trainer_id(other), 7))
+
+    def test_a_friend_without_balls(self):
+        """The rules start in both saves, but nobody's is linked before both had one"""
+        self.link(LINKED, dict(LINKED, balls=0), connect=False)
+        a, b = self.a, self.b
+        self.pair.connect()
+        self.pair.run(400)
+        self.assertEqual((Record(a).flags, Record(b).raw), (1, bytes(SAVE_SIZE)))
+        self.pair.run(500)
+        for game in (a, b):
+            self.said(game, "the rules start when you and your friend both have Poke Balls")
+        agent(b)
+        b.give_item("ITEM_POKE_BALL", 1)
+        self.pair.run(300)
+        self.assertEqual((Record(a).flags, Record(b).flags), (3, 3))
 
 
 class SplitPairs(Rules):
@@ -872,6 +1014,8 @@ class TheSave(Rules):
     def test_nothing_else_changes(self):
         """The same play with and without the rules: also the same luck"""
         games = [start(1, {}), start(1, RULES)]
+        games[0].run(60)
+        armed(games[1])
         self.same_play(*games)
         self.assertEqual(Record(games[1]).used, {ROUTE_202})
         self.assertEqual(Record(games[0]).raw, bytes(SAVE_SIZE))
@@ -880,6 +1024,68 @@ class TheSave(Rules):
         self.assertEqual(*(game.location() for game in games))
         for game in games:
             game.close()
+
+    def test_played_alone(self):
+        """The rules are on, but no friend was ever there: every byte is as without them"""
+        mons = ((SHINX, 30, ROUTE_202), (STARLY, 30, None), (BIDOOF, 30, ROUTE_202))
+        games = [start(1, {}, mons), start(1, RULES, mons)]
+        for game in games:
+            self.assertFalse(game.blocks_savestates)
+            lose_first(game)
+            catch(game, 401)            # Route 202 has given two already
+            flee(game)
+            agent(game)
+            game.run(100)
+        for _ in range(4):
+            # The game itself goes through the party in every second frame. Not in the middle of that
+            if self.body(games[0]) == self.body(games[1]):
+                break
+            for game in games:
+                game.run(1)
+        self.assertEqual(*(self.body(game) for game in games))
+        self.assertEqual(*(game.rng() for game in games))
+        game = games[1]
+        self.assertEqual(Record(game).raw, bytes(SAVE_SIZE))
+        self.assertEqual([mon.dead for mon in party(game) + boxes(game)], [False] * 4)
+        self.assertFalse(game.blocks_savestates)
+        self.silent(game)
+        games[0].close()
+
+        # and the first friend loses nothing by what happened before
+        self.pair = Pair(game, start(2, **LINKED))
+        self.addCleanup(self.pair.close)
+        self.pair.connect()
+        self.pair.run(500)
+        self.assertEqual((Record(game).flags, Record(self.pair.b).flags), (3, 3))
+        self.assertEqual([mon.dead for mon in party(game) + party(self.pair.b)], [False] * 6)
+
+    def test_savestates(self):
+        """Only once the rules have started, and then from the moment that the game is switched on"""
+        self.link(LINKED, LINKED, connect=False)
+        a = self.a
+        self.assertFalse(a.blocks_savestates)
+        agent(a)
+        a.save()
+        plain = a.save_chip()
+        self.pair.connect()
+        self.pair.run(200)
+        self.assertTrue(a.blocks_savestates)
+        self.pair.disconnect()
+        a.run(100)
+        self.assertTrue(a.blocks_savestates)
+        agent(a)
+        a.save()
+        a.restart()
+        for _ in range(100):
+            self.assertTrue(a.blocks_savestates)
+            a.run(10)
+        a.continue_game()
+        a.run(60)
+        self.assertTrue(a.blocks_savestates)
+        a.restart(plain)
+        self.assertTrue(a.blocks_savestates)        # not known yet
+        a.run(600)
+        self.assertFalse(a.blocks_savestates)       # at the title
 
     def test_switched_off(self):
         """Next to the other features, nothing of ours runs"""
@@ -963,6 +1169,7 @@ class TheSave(Rules):
         """Hands off, whatever it is"""
         for change in (0, 4, 6, 20, 87):
             game = start(1, mons=((SHINX, 30, ROUTE_202), (STARLY, 30, None)))
+            armed(game, ROUTE_202)
             raw = bytearray(Record(game).raw)
             raw[change] ^= 0x10
             game.write(save_data(game) + SAVE_AT, bytes(raw))

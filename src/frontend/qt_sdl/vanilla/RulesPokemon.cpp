@@ -39,6 +39,7 @@ constexpr u32 kPartyMonSize = 236, kBoxMonSize = 136;
 constexpr u32 kPlatinumPlace = 3002;    // "see the other field"
 constexpr u32 kGiftTerrain = 24;
 constexpr u32 kPlatinumGame = 12;
+constexpr u32 kShedinja = 292;
 
 u32 Get16(const u8* p) { return p[0] | (p[1] << 8); }
 u32 Get32(const u8* p) { return Get16(p) | (Get16(p + 2) << 16); }
@@ -91,7 +92,7 @@ struct Mon
 
     int Key(u32 trainer, u32 friendId) const
     {
-        if (Egg()) return kKeyNone;
+        if (Egg() || Species() == kShedinja) return kKeyNone;
         if (Met() == 2001)
         {
             switch (OT() & 0xFFFF)
@@ -163,6 +164,7 @@ bool ReadPokemon(const Context& c, u32 friendId, std::vector<SavedPokemon>& out,
         SavedPokemon p;
         p.pid = Get32(mon.raw);
         p.otid = mon.OT();
+        p.species = mon.Species();
         p.box = inParty ? -1 : (int)((i - count) / kSlots);
         p.key = mon.Key(trainerId, friendId);
         p.dead = mon.Dead();
