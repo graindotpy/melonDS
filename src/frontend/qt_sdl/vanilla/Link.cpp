@@ -424,7 +424,7 @@ bool Link::Fits(const NDS& nds) const
         const u8* now = &nds.MainRAM[h.address & nds.MainRAMMask];
         const bool isBefore = !memcmp(now, h.before.data(), h.before.size());
         plain = plain && isBefore;
-        same = same && ((enabled & (1u << h.feature)) ? !memcmp(now, h.after.data(), h.after.size()) : isBefore);
+        same = same && (Wanted(h) ? !memcmp(now, h.after.data(), h.after.size()) : isBefore);
     }
     if (!active) return plain || !memcmp(&nds.MainRAM[kFirstHook & nds.MainRAMMask], kNothing, sizeof(kNothing));
     if (!same) return !plain && !memcmp(&nds.MainRAM[kFirstHook & nds.MainRAMMask], kNothing, sizeof(kNothing));
