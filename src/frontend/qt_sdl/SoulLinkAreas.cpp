@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace
 {
@@ -35,6 +36,7 @@ constexpr uint32_t kStateMagic = 0x534C4E4B;    // "KNLS"
 constexpr uint32_t kStateVersion = 2;           // u16 at +4
 constexpr uint32_t kDeadCount = kState + 0x06;  // u8
 constexpr uint32_t kOwnDead = kState + 0x08;    // bit per area, 18 bytes
+constexpr uint32_t kPartnerDead = kState + 0x1A; // same
 constexpr uint32_t kOwnUsed = kState + 0x2C;    // same; copied from the save
 constexpr uint32_t kDeadTotal = kState + 0x54;  // u16
 
@@ -47,6 +49,11 @@ constexpr int kMaxArea = 143;
 // The add-on clears its lists in the first tick that sees the save, and we
 // may be looking at it halfway through that tick.
 constexpr uint32_t kSettleTicks = 2;
+// On Windows a virus scanner or backup program may hold the file for a moment.
+constexpr uint32_t kRetryTicks = 120;
+
+// Far more saves than anyone keeps backups of
+constexpr size_t kMaxEntries = 1000;
 
 // Platinum's save starts with the block that holds the trainer, and that block
 // ends with a footer. The cartridge has two copies, written in turn. The game
@@ -82,32 +89,24 @@ bool HasArea(const uint8_t* ram, uint32_t mask, uint32_t list, int area)
     return ram[(list + (area >> 3)) & mask] & (1 << (area & 7));
 }
 
-// Counters wrap in theory; the game treats 0 as newer than the highest value.
-bool Newer(uint32_t a, uint32_t b)
+// Splits off the text up to the separator. False if there is no separator.
+bool TakePart(std::string& text, char separator, std::string& out)
 {
-    if (a == 0 && b == 0xFFFFFFFF) return true;
-    if (a == 0xFFFFFFFF && b == 0) return false;
-    return a > b;
-}
-
-// Reads one number in the given base and moves past it and one separator.
-bool TakeNumber(const char*& p, int base, char separator, uint32_t& out)
-{
-    char* end;
-    bool digit = (*p >= '0' && *p <= '9') || (base == 16 && *p >= 'A' && *p <= 'F');
-    if (!digit) return false;
-    unsigned long long value = strtoull(p, &end, base);
-    if (value > 0xFFFFFFFFull || *end != separator) return false;
-    out = (uint32_t)value;
-    p = end + 1;
+    size_t end = text.find(separator);
+    if (end == std::string::npos) return false;
+    out = text.substr(0, end);
+    text.erase(0, end + 1);
     return true;
 }
 
-bool TakeWord(const char*& p, const char* word)
+bool ToNumber(const std::string& text, int base, uint32_t max, uint32_t& out)
 {
-    size_t len = strlen(word);
-    if (strncmp(p, word, len) != 0) return false;
-    p += len;
+    const char* digits = (base == 16) ? "0123456789ABCDEF" : "0123456789";
+    if (text.empty() || text.size() > 10 || text.find_first_not_of(digits) != std::string::npos)
+        return false;
+    unsigned long long value = strtoull(text.c_str(), nullptr, base);
+    if (value > max) return false;
+    out = (uint32_t)value;
     return true;
 }
 
@@ -149,45 +148,79 @@ bool SoulLinkAreas::SaveID::operator==(const SaveID& o) const
     return Valid == o.Valid && memcmp(Footer, o.Footer, sizeof(Footer)) == 0;
 }
 
-std::string SoulLinkAreas::Record::ToText() const
+bool SoulLinkAreas::Entry::IsFor(const SaveID& id) const
 {
-    char line[64];
-    std::string text = kHeader;
-    snprintf(line, sizeof(line), "\ntrainer %08X\n", (unsigned)Trainer);
-    text += line;
-    for (const auto& [area, counter] : Areas)
-    {
-        snprintf(line, sizeof(line), "area %d save %u\n", area, (unsigned)counter);
-        text += line;
-    }
-    snprintf(line, sizeof(line), "end %u\n", (unsigned)Areas.size());
-    text += line;
-    return text;
+    return id.Valid && Trainer == id.Trainer && Counter == id.Counter && Checksum == Get16(id.Footer + 18);
 }
 
-bool SoulLinkAreas::Record::FromText(const std::string& input, Record& out)
+bool SoulLinkAreas::Entry::SameSave(const Entry& o) const
+{
+    return Trainer == o.Trainer && Counter == o.Counter && Checksum == o.Checksum;
+}
+
+// A line for each save: "save <trainer> <number> <checksum> mine 20 partner 5 31"
+std::string SoulLinkAreas::ToText(const Record& record)
+{
+    std::string text = std::string(kHeader) + "\n";
+    for (const Entry& entry : record)
+    {
+        char start[64];
+        snprintf(start, sizeof(start), "save %08X %u %04X", (unsigned)entry.Trainer,
+            (unsigned)entry.Counter, (unsigned)entry.Checksum);
+        text += start;
+        for (const List* list : {&entry.Mine, &entry.Partner})
+        {
+            text += (list == &entry.Mine) ? " mine" : " partner";
+            for (int area = 1; area <= kMaxArea; area++)
+                if ((*list)[area >> 3] & (1 << (area & 7)))
+                    text += " " + std::to_string(area);
+        }
+        text += "\n";
+    }
+    return text + "end " + std::to_string(record.size()) + "\n";
+}
+
+bool SoulLinkAreas::FromText(const std::string& input, Record& out)
 {
     // Someone may have opened it in Notepad
     std::string text = input;
     text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
 
-    Record record;
-    uint32_t area, counter, count;
-    const char* p = text.c_str();
-    if (!TakeWord(p, kHeader) || !TakeWord(p, "\ntrainer ") || !TakeNumber(p, 16, '\n', record.Trainer))
-        return false;
-    while (TakeWord(p, "area "))
-    {
-        if (!TakeNumber(p, 10, ' ', area) || !TakeWord(p, "save ") || !TakeNumber(p, 10, '\n', counter))
-            return false;
-        if (area < 1 || area > (uint32_t)kMaxArea || !record.Areas.emplace((int)area, counter).second)
-            return false;
-    }
-    // The count shows that nothing is missing
-    if (!TakeWord(p, "end ") || !TakeNumber(p, 10, '\n', count) || count != record.Areas.size())
+    // Start with the lines, since the text can be long
+    std::vector<std::string> lines;
+    for (size_t pos = 0, end; (end = text.find('\n', pos)) != std::string::npos; pos = end + 1)
+        lines.push_back(text.substr(pos, end - pos));
+    // The last line shows that nothing is missing
+    if (lines.size() < 2 || lines.front() != kHeader || lines.back() != "end " + std::to_string(lines.size() - 2))
         return false;
 
-    out = record;
+    Record record;
+    for (size_t i = 1; i < lines.size() - 1; i++)
+    {
+        std::string line = lines[i] + " ", part;
+        Entry entry;
+        if (!TakePart(line, ' ', part) || part != "save") return false;
+        if (!TakePart(line, ' ', part) || !ToNumber(part, 16, 0xFFFFFFFF, entry.Trainer)) return false;
+        if (!TakePart(line, ' ', part) || !ToNumber(part, 10, 0xFFFFFFFF, entry.Counter)) return false;
+        if (!TakePart(line, ' ', part) || !ToNumber(part, 16, 0xFFFF, entry.Checksum)) return false;
+        if (!TakePart(line, ' ', part) || part != "mine") return false;
+
+        List* list = &entry.Mine;
+        while (TakePart(line, ' ', part))
+        {
+            uint32_t area;
+            if (part == "partner" && list == &entry.Mine)
+            {
+                list = &entry.Partner;
+                continue;
+            }
+            if (!ToNumber(part, 10, kMaxArea, area) || area == 0) return false;
+            (*list)[area >> 3] |= 1 << (area & 7);
+        }
+        if (list != &entry.Partner) return false;
+        record.push_back(entry);
+    }
+    out = std::move(record);
     return true;
 }
 
@@ -222,6 +255,7 @@ SoulLinkAreas::Event SoulLinkAreas::Frame(uint8_t* ram, uint32_t ramMask, const 
 
     case Phase::Settling:
         if (ticks - PhaseTicks < kSettleTicks) return Event::None;
+        if (Failing && ticks - RetryTicks < kRetryTicks) return Event::None;
         return Restore(ram, ramMask, SaveInMemory(ram, ramMask, savePtr), storage);
 
     case Phase::Tracking:
@@ -245,102 +279,124 @@ SoulLinkAreas::Event SoulLinkAreas::Frame(uint8_t* ram, uint32_t ramMask, const 
         return Event::None;
     }
     if (Saving && OnCartridge(id, save, saveLength))
-        return Commit(storage);
+        Commit();
+    if (NeedsWrite && !(Failing && ticks - RetryTicks < kRetryTicks))
+        return Write(storage);
     return Event::None;
 }
 
 SoulLinkAreas::Event SoulLinkAreas::Restore(uint8_t* ram, uint32_t ramMask, const SaveID& id, Storage& storage)
 {
-    bool sameSave = id.Valid && id == Current && !Saving;
+    std::string text;
+    Storage::ReadResult result = storage.Read(text);
+    if (result == Storage::ReadResult::Failed)
+    {
+        // Stay in this phase. Going on without the file would replace it.
+        bool first = !Failing;
+        Failing = true;
+        RetryTicks = LastTicks;
+        return first ? Event::ReadFailed : Event::None;
+    }
+    Failing = false;
+
+    Record stored;
+    bool damaged = (result == Storage::ReadResult::Ok) && !FromText(text, stored);
+
+    // Add what we know from before the restart, in case the save has moved to
+    // another folder or the last write failed. Entries only ever apply to their
+    // own save, so there is no harm in having too many.
+    NeedsWrite = false;
+    if (id.Valid && Current.Valid && id.Trainer == Current.Trainer)
+    {
+        for (const Entry& entry : Known)
+        {
+            if (std::any_of(stored.begin(), stored.end(), [&](const Entry& e) { return e.SameSave(entry); }))
+                continue;
+            stored.push_back(entry);
+            NeedsWrite = true;
+        }
+    }
+    Known = std::move(stored);
+
     CurPhase = Phase::Tracking;
     Current = id;
     Saving = false;
-    StoredText.clear();
     RestoredCount = 0;
 
-    std::string text;
-    switch (storage.Read(text))
+    for (const Entry& entry : Known)
     {
-    case Storage::ReadResult::Missing:
-        // Changing the save folder restarts the game with the same save in a
-        // new place, so the list has to come along
-        if (!sameSave || Known.Areas.empty())
+        if (!entry.IsFor(id)) continue;
+        for (int area = 1; area <= kMaxArea; area++)
         {
-            Known = Record();
-            return Event::None;
+            int byte = area >> 3, bit = 1 << (area & 7);
+            bool known = HasArea(ram, ramMask, kOwnDead, area) || HasArea(ram, ramMask, kPartnerDead, area);
+            if ((entry.Mine[byte] & bit) && !HasArea(ram, ramMask, kOwnDead, area))
+            {
+                // The same three changes the add-on makes when it marks an area
+                ram[(kOwnDead + byte) & ramMask] |= bit;
+                ram[kDeadCount & ramMask]++;
+                uint8_t* total = &ram[kDeadTotal & ramMask];
+                uint32_t value = Get16(total) + 1;
+                total[0] = value & 0xFF;
+                total[1] = (value >> 8) & 0xFF;
+            }
+            if (entry.Partner[byte] & bit)
+                ram[(kPartnerDead + byte) & ramMask] |= bit;
+            if (!known && ((entry.Mine[byte] | entry.Partner[byte]) & bit))
+                RestoredCount++;
         }
-        text = Known.ToText();
-        if (storage.Write(text)) StoredText = text;
-        break;
-    case Storage::ReadResult::Failed:
-        // Leave the file alone rather than replace it with a shorter list
-        Known = Record();
-        CurPhase = Phase::Unsupported;
-        return Event::ReadFailed;
-    case Storage::ReadResult::Ok:
-        StoredText = text;
-        if (!Record::FromText(text, Known))
-        {
-            Known = Record();
-            return Event::RecordDamaged;
-        }
-        break;
     }
-
-    // Someone else's save, or a new game: nothing in the record applies
-    if (!id.Valid || Known.Trainer != id.Trainer)
-    {
-        Known = Record();
-        return Event::None;
-    }
-
-    for (const auto& [area, counter] : Known.Areas)
-    {
-        // Recorded after this copy of the save was made
-        if (Newer(counter, id.Counter)) continue;
-        // The save itself says whether the encounter there has been used
-        if (!HasArea(ram, ramMask, kOwnUsed, area)) continue;
-        if (HasArea(ram, ramMask, kOwnDead, area)) continue;
-
-        // The same three changes the add-on makes when it marks an area
-        ram[(kOwnDead + (area >> 3)) & ramMask] |= 1 << (area & 7);
-        ram[kDeadCount & ramMask]++;
-        uint8_t* total = &ram[kDeadTotal & ramMask];
-        uint32_t value = Get16(total) + 1;
-        total[0] = value & 0xFF;
-        total[1] = (value >> 8) & 0xFF;
-        RestoredCount++;
-    }
+    if (damaged) return Event::RecordDamaged;
     return RestoredCount ? Event::Restored : Event::None;
 }
 
 void SoulLinkAreas::TakeSnapshot(const uint8_t* ram, uint32_t ramMask)
 {
-    // Take the whole list as it is now, so that anything from an abandoned
-    // later save or another game drops out.
-    Snapshot = Record();
+    Snapshot = Entry();
     Snapshot.Trainer = Current.Trainer;
-    for (int area = 1; area <= kMaxArea; area++)
+    Snapshot.Counter = Current.Counter;
+    Snapshot.Checksum = Get16(Current.Footer + 18);
+    for (int i = 0; i < (int)Snapshot.Mine.size(); i++)
     {
-        if (!HasArea(ram, ramMask, kOwnDead, area) || !HasArea(ram, ramMask, kOwnUsed, area)) continue;
-
-        uint32_t counter = Current.Counter;
-        auto known = Known.Areas.find(area);
-        if (Known.Trainer == Current.Trainer && known != Known.Areas.end() && Newer(counter, known->second))
-            counter = known->second;
-        Snapshot.Areas[area] = counter;
+        // An area can't have failed without its encounter being used
+        Snapshot.Mine[i] = ram[(kOwnDead + i) & ramMask] & ram[(kOwnUsed + i) & ramMask];
+        Snapshot.Partner[i] = ram[(kPartnerDead + i) & ramMask];
     }
+    Snapshot.Mine[0] &= 0xFE;       // there is no area 0
+    Snapshot.Partner[0] &= 0xFE;
 }
 
-SoulLinkAreas::Event SoulLinkAreas::Commit(Storage& storage)
+void SoulLinkAreas::Commit()
 {
     Saving = false;
-    Known = Snapshot;
 
-    if (Known.Areas.empty() && StoredText.empty()) return Event::None;
-    std::string text = Known.ToText();
-    if (text == StoredText) return Event::None;
-    if (!storage.Write(text)) return Event::WriteFailed;
-    StoredText = text;
-    return Event::None;
+    // The very same save can be made twice, by way of a savestate
+    auto old = std::remove_if(Known.begin(), Known.end(), [&](const Entry& e) { return e.SameSave(Snapshot); });
+    bool replaced = (old != Known.end());
+    Known.erase(old, Known.end());
+
+    // A save with nothing to restore needs no note
+    if (Snapshot.Mine == List() && Snapshot.Partner == List())
+    {
+        NeedsWrite |= replaced;
+        return;
+    }
+    Known.push_back(Snapshot);
+    if (Known.size() > kMaxEntries)
+        Known.erase(Known.begin(), Known.end() - kMaxEntries);
+    NeedsWrite = true;
+}
+
+SoulLinkAreas::Event SoulLinkAreas::Write(Storage& storage)
+{
+    if (storage.Write(ToText(Known)))
+    {
+        NeedsWrite = false;
+        Failing = false;
+        return Event::None;
+    }
+    bool first = !Failing;
+    Failing = true;
+    RetryTicks = LastTicks;
+    return first ? Event::WriteFailed : Event::None;
 }

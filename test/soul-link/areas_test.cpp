@@ -115,6 +115,15 @@ struct Game
     bool Dead(int area) { return Ram[State + 8 + (area >> 3)] & (1 << (area & 7)); }
     void Use(int area) { Mark(0x2C, area); }
     void Fail(int area) { Use(area); Mark(8, area); }
+    void PartnerFails(int area) { Mark(0x1A, area); }
+    bool PartnerDead(int area) { return Ram[State + 0x1A + (area >> 3)] & (1 << (area & 7)); }
+    // The line the record should have for the last save
+    std::string Line(const std::string& mine, const std::string& partner = "")
+    {
+        char start[64];
+        snprintf(start, sizeof(start), "save %08X %u %04X mine", Trainer, Counter, Checksum);
+        return start + mine + " partner" + partner + "\n";
+    }
 
     // The game fills in the footer in memory, then writes it all out
     void StartSave(uint32_t counter)
@@ -158,6 +167,8 @@ struct Game
     }
 };
 
+static const std::string Header = "melonDS failed soul link areas 1\n";
+
 static void TestRemembers()
 {
     Game g;
@@ -166,37 +177,61 @@ static void TestRemembers()
     CHECK(g.Run() == Event::None);
     CHECK(g.File.Reads == 1 && g.File.Writes == 0);
 
-    // Nothing is written until the game saves
-    g.Fail(20);
+    // Nothing is written until the game saves, or if there's nothing to note
     g.Use(21);
+    g.WriteSave(6);
+    g.Run();
+    CHECK(g.File.Writes == 0);
+    g.Fail(20);
+    g.PartnerFails(33);
     g.Run(500);
     CHECK(g.File.Writes == 0);
-    g.WriteSave(6);
+    g.WriteSave(7);
     CHECK(g.Run() == Event::None);
     CHECK(g.File.Writes == 1);
-    CHECK(g.File.Text == "melonDS failed soul link areas 1\ntrainer 12345678\narea 20 save 6\nend 1\n");
-
-    // Saving again with nothing new leaves the file alone
-    g.WriteSave(7);
-    g.Run();
-    CHECK(g.File.Writes == 1);
+    std::string line7 = g.Line(" 20", " 33");
+    CHECK(g.File.Text == Header + line7 + "end 1\n");
 
     g.Boot();
     g.Use(20);
     g.Use(21);
     CHECK(g.Tick() == Event::None && !g.Dead(20));
     CHECK(g.Run() == Event::Restored);
-    CHECK(g.Areas.GetRestoredCount() == 1);
-    CHECK(g.Dead(20) && !g.Dead(21));
+    CHECK(g.Areas.GetRestoredCount() == 2);
     CHECK(g.Ram[Game::State + 6] == 1 && g.Ram[Game::State + 0x54] == 1);
-    for (int a = 0; a < 144; a++) CHECK(g.Dead(a) == (a == 20));
+    for (int a = 0; a < 144; a++) CHECK(g.Dead(a) == (a == 20) && g.PartnerDead(a) == (a == 33));
 
-    // Restored again after the next restart, and still from save 6
     g.Fail(143);
     g.Fail(1);
     g.WriteSave(8);
     g.Run();
-    CHECK(g.File.Text.find("area 1 save 8\narea 20 save 6\narea 143 save 8\nend 3\n") != std::string::npos);
+    CHECK(g.File.Text == Header + line7 + g.Line(" 1 20 143", " 33") + "end 2\n");
+
+    // What the add-on worked out for itself isn't counted again
+    g.Boot();
+    g.Mark(8, 20);
+    CHECK(g.Run() == Event::Restored && g.Areas.GetRestoredCount() == 3);
+}
+
+// The add-on clears its lists in the first tick that sees the save, and a
+// frame can end in the middle of that tick.
+static void TestWaitsForSetup()
+{
+    Game g;
+    g.WriteSave(5);
+    g.Boot();
+    g.Run();
+    g.Fail(20);
+    g.WriteSave(6);
+    g.Run();
+
+    g.Boot();
+    g.Use(20);
+    CHECK(g.Tick() == Event::None);
+    for (int i = 0; i < 5; i++) CHECK(g.Tick(false) == Event::None);
+    CHECK(g.File.Reads == 1 && !g.Dead(20));
+    memset(&g.Ram[Game::State + 8], 0, 18);
+    CHECK(g.Run() == Event::Restored && g.Dead(20));
 }
 
 static void TestUnsavedIsForgotten()
@@ -212,7 +247,8 @@ static void TestUnsavedIsForgotten()
     CHECK(!g.Dead(20) && !g.File.Exists);
 }
 
-static void TestOlderSave()
+// Going between two versions of one run, whatever their save numbers
+static void TestBackups()
 {
     Game g;
     g.WriteSave(5);
@@ -221,29 +257,30 @@ static void TestOlderSave()
     g.Fail(20);
     g.WriteSave(6);
     g.Run();
-    auto backup = g.Save;
-    g.Fail(30);
-    g.WriteSave(7);
-    g.Run();
+    auto early = g.Save;
+    g.Fail(40);
+    for (int i = 7; i <= 10; i++) { g.WriteSave(i); g.Run(); }
+    auto late = g.Save;
 
-    // Back to save 6, in which area 30 holds a living Pokemon
-    g.Save = backup;
+    g.Save = early;
     g.Counter = 6;
     g.Boot();
-    g.Use(20);
-    g.Use(30);
     CHECK(g.Run() == Event::Restored);
-    CHECK(g.Dead(20) && !g.Dead(30));
+    CHECK(g.Dead(20) && !g.Dead(40));
+    g.Use(20);
+    g.Fail(30);
+    for (int i = 7; i <= 9; i++) { g.WriteSave(i); g.Run(); }
 
-    // Playing on from there drops area 30 for good
-    g.WriteSave(7);
-    g.Run();
-    CHECK(g.File.Text.find("area 20 save 6\nend 1\n") != std::string::npos);
+    g.Save = late;
+    g.Counter = 10;
+    g.Boot();
+    CHECK(g.Run() == Event::Restored);
+    CHECK(g.Dead(20) && !g.Dead(30) && g.Dead(40));
 }
 
 static void TestOtherSaves()
 {
-    // Another trainer's save under the same name
+    // Another trainer's save under the same name, and back again
     Game g;
     g.WriteSave(5);
     g.Boot();
@@ -251,94 +288,120 @@ static void TestOtherSaves()
     g.Fail(20);
     g.WriteSave(6);
     g.Run();
+    auto mine = g.Save;
+    uint32_t checksum = g.Checksum;
     g.Trainer = 0x99999999;
-    g.WriteSave(50);
-    g.WriteSave(51);
+    g.Checksum = checksum - 1;
+    g.StartSave(6);
+    g.FinishSave();
     g.Boot();
-    g.Use(20);
-    CHECK(g.Run() == Event::None);
-    CHECK(!g.Dead(20));
-    g.WriteSave(52);
+    CHECK(g.Run() == Event::None && !g.Dead(20));
+    g.Fail(50);
+    g.WriteSave(7);
     g.Run();
-    CHECK(g.File.Text == "melonDS failed soul link areas 1\ntrainer 99999999\nend 0\n");
-
-    // A save in which the encounter hasn't happened
-    Game h;
-    h.File.Exists = true;
-    h.File.Text = "melonDS failed soul link areas 1\ntrainer 12345678\narea 20 save 1\nend 1\n";
-    h.WriteSave(5);
-    h.Boot();
-    CHECK(h.Run() == Event::None);
-    CHECK(!h.Dead(20));
+    g.Save = mine;
+    g.Counter = 6;
+    g.Boot();
+    CHECK(g.Run() == Event::Restored && g.Dead(20) && !g.Dead(50));
 
     // No save at all
     Game n;
-    n.File = h.File;
+    n.File = g.File;
+    int writes = n.File.Writes;
     n.Boot();
-    n.Use(20);
     CHECK(n.Run() == Event::None);
-    CHECK(!n.Dead(20) && n.File.Writes == 0);
+    CHECK(!n.Dead(20) && n.File.Writes == writes);
 }
 
 static void TestBadRecords()
 {
-    const std::string good = "melonDS failed soul link areas 1\ntrainer 12345678\narea 20 save 1\narea 21 save 2\nend 2\n";
+    const std::string good = Header + "save 12345678 1 ABCD mine 20 143 partner\nsave 12345678 2 0001 mine partner 1\nend 2\n";
     SoulLinkAreas::Record r;
-    CHECK(SoulLinkAreas::Record::FromText(good, r) && r.ToText() == good);
+    CHECK(SoulLinkAreas::FromText(good, r) && r.size() == 2 && SoulLinkAreas::ToText(r) == good);
     std::string crlf;
     for (char c : good) { if (c == '\n') crlf += '\r'; crlf += c; }
-    CHECK(SoulLinkAreas::Record::FromText(crlf, r) && r.Areas.size() == 2);
+    CHECK(SoulLinkAreas::FromText(crlf, r) && r.size() == 2);
     for (size_t i = 0; i < good.size(); i++)
-        CHECK(!SoulLinkAreas::Record::FromText(good.substr(0, i), r));
+        CHECK(!SoulLinkAreas::FromText(good.substr(0, i), r));
 
-    const std::string head = "melonDS failed soul link areas 1\ntrainer 12345678\n";
-    for (std::string bad : {std::string(), std::string(5000, '\0'), std::string(5000, 'x'),
-        std::string("melonDS failed soul link areas 2\ntrainer 12345678\nend 0\n"),
-        head + "area 0 save 1\nend 1\n", head + "area 144 save 1\nend 1\n", head + "area -1 save 1\nend 1\n",
-        head + "area 20 save 1\narea 20 save 1\nend 2\n", head + "area 20 save 99999999999999999999\nend 1\n",
-        head + "area 20 save 1\nend 2\n", head + "area  20 save 1\nend 1\n"})
+    const std::string save = "save 12345678 5 0001 mine";
+    for (std::string bad : {std::string(), std::string(5000, '\0'), std::string(5000, 'x'), std::string(5000, '\n'),
+        std::string("melonDS failed soul link areas 2\nend 0\n"),
+        Header + save + " 0 partner\nend 1\n", Header + save + " 144 partner\nend 1\n",
+        Header + save + " -1 partner\nend 1\n", Header + save + " 99999999999999999999 partner\nend 1\n",
+        Header + save + " 20\nend 1\n", Header + save + " 20 partner\nend 2\n",
+        Header + save + " 20 partner partner\nend 1\n", Header + save + "  20 partner\nend 1\n",
+        Header + "save 12345678 5 10001 mine 20 partner\nend 1\n", Header + "save 12345678 5\nend 1\n"})
     {
         Game g;
         g.File.Exists = true;
         g.File.Text = bad;
-        g.WriteSave(5);
+        g.StartSave(5);
+        g.FinishSave();
         g.Boot();
-        g.Use(20);
         CHECK(g.Run() == Event::RecordDamaged);
-        for (int a = 0; a < 144; a++) CHECK(!g.Dead(a));
+        for (int a = 0; a < 144; a++) CHECK(!g.Dead(a) && !g.PartnerDead(a));
         // It recovers with the next save
         g.Fail(20);
         g.WriteSave(6);
         CHECK(g.Run() == Event::None);
-        CHECK(g.File.Text.find("area 20 save 6\nend 1\n") != std::string::npos);
+        CHECK(g.File.Text == Header + g.Line(" 20") + "end 1\n");
     }
+}
+
+static void TestLongRecord()
+{
+    Game g;
+    g.WriteSave(5);
+    g.Boot();
+    g.Run();
+    g.Fail(20);
+    for (int i = 6; i < 1106; i++) { g.WriteSave(i); g.Run(3); }
+    SoulLinkAreas::Record r;
+    CHECK(SoulLinkAreas::FromText(g.File.Text, r) && r.size() == 1000);
+    CHECK(r.front().Counter == 106 && r.back().Counter == 1105);
 }
 
 static void TestFileErrors()
 {
+    // Held for a moment when the game starts: told once, then it works
     Game g;
-    g.File.FailRead = true;
     g.WriteSave(5);
     g.Boot();
-    CHECK(g.Run() == Event::ReadFailed);
+    g.Run();
     g.Fail(20);
     g.WriteSave(6);
-    CHECK(g.Run() == Event::None);
-    CHECK(g.File.Writes == 0);
+    g.Run();
+    g.File.FailRead = true;
+    g.Boot();
+    CHECK(g.Run(400) == Event::ReadFailed);
+    CHECK(g.File.Reads < 8 && !g.Dead(20) && g.File.Writes == 1);
+    g.File.FailRead = false;
+    CHECK(g.Run(200) == Event::Restored && g.Dead(20));
 
-    Game h;
-    h.WriteSave(5);
-    h.Boot();
-    h.Run();
-    h.Fail(20);
-    h.File.FailWrite = true;
-    h.WriteSave(6);
-    CHECK(h.Run() == Event::WriteFailed);
-    CHECK(h.File.Writes == 1);
-    h.File.FailWrite = false;
-    h.WriteSave(7);
-    CHECK(h.Run() == Event::None);
-    CHECK(h.File.Text.find("area 20 save 6\n") != std::string::npos);
+    // The same for writing
+    g.Use(20);
+    g.Fail(30);
+    g.File.FailWrite = true;
+    g.WriteSave(7);
+    CHECK(g.Run(400) == Event::WriteFailed);
+    CHECK(g.File.Writes < 8);
+    g.File.FailWrite = false;
+    CHECK(g.Run(200) == Event::None);
+    CHECK(g.File.Text.find(g.Line(" 20 30")) != std::string::npos);
+    int writes = g.File.Writes;
+    g.Run(500);
+    CHECK(g.File.Writes == writes);
+
+    // A restart in between doesn't lose it either
+    g.Fail(31);
+    g.File.FailWrite = true;
+    g.WriteSave(8);
+    CHECK(g.Run() == Event::WriteFailed);
+    g.File.FailWrite = false;
+    g.Boot();
+    CHECK(g.Run() == Event::Restored && g.Dead(31));
+    CHECK(g.File.Text.find(g.Line(" 20 30 31")) != std::string::npos);
 }
 
 static void TestLeavesOtherGamesAlone()
@@ -348,8 +411,9 @@ static void TestLeavesOtherGamesAlone()
     {
         Game g;
         g.File.Exists = true;
-        g.File.Text = "melonDS failed soul link areas 1\ntrainer 12345678\narea 20 save 1\nend 1\n";
-        g.WriteSave(5);
+        g.File.Text = Header + "save 12345678 5 0001 mine 20 partner\nend 1\n";
+        g.StartSave(5);
+        g.FinishSave();
         g.Boot();
         g.Use(20);
         if (kind == 0) g.Ram[Game::State] = 'X';
@@ -387,10 +451,11 @@ static void TestSaveInProgress()
     CHECK(g.Run() == Event::None && g.File.Writes == 0);
     g.FinishSave();
     CHECK(g.Tick() == Event::None && g.File.Writes == 1);
-    CHECK(g.File.Text.find("area 20 save 6\nend 1\n") != std::string::npos);
+    std::string line6 = g.Line(" 20");
+    CHECK(g.File.Text == Header + line6 + "end 1\n");
     g.WriteSave(7);
     g.Run();
-    CHECK(g.File.Text.find("area 20 save 6\narea 21 save 7\nend 2\n") != std::string::npos);
+    CHECK(g.File.Text == Header + line6 + g.Line(" 20 21") + "end 2\n");
 }
 
 static void TestSavestates()
@@ -422,10 +487,26 @@ static void TestSavestates()
         CHECK(g.File.Text == text && g.Dead(20) && g.Dead(30));
 
         g.Boot();
-        g.Use(20);
-        g.Use(30);
         CHECK(g.Run() == Event::Restored && g.Dead(20) && g.Dead(30));
     }
+
+    // Making the very same save again, this time with nothing to note
+    Game g;
+    g.WriteSave(5);
+    g.Boot();
+    g.Run();
+    auto ram = g.Ram, save = g.Save;
+    uint32_t checksum = g.Checksum;
+    g.PartnerFails(20);
+    g.WriteSave(6);
+    g.Run();
+    g.Ram = ram;
+    g.Save = save;
+    g.Run();
+    g.Checksum = checksum;
+    g.WriteSave(6);
+    g.Run();
+    CHECK(g.File.Text == Header + "end 0\n");
 }
 
 // Changing the save folder restarts the game with the same save elsewhere
@@ -446,8 +527,18 @@ static void TestMovedSave()
         g.Boot();
         g.Use(20);
         CHECK(g.Run() == (same ? Event::Restored : Event::None));
-        CHECK(g.Dead(20) == same && g.File.Exists == same);
-        if (same) CHECK(g.File.Text == text);
+        CHECK(g.Dead(20) == same);
+        CHECK(g.File.Text == text);
+
+        // Back to the first folder, where the file is from before
+        g.Use(20);
+        std::string old = g.File.Text;
+        g.Fail(21);
+        g.WriteSave(7);
+        g.Run();
+        g.File.Text = old;
+        g.Boot();
+        CHECK(g.Run() == Event::Restored && g.Dead(21));
     }
 }
 
@@ -471,10 +562,12 @@ static void TestSaveAddress()
 int main()
 {
     TestRemembers();
+    TestWaitsForSetup();
     TestUnsavedIsForgotten();
-    TestOlderSave();
+    TestBackups();
     TestOtherSaves();
     TestBadRecords();
+    TestLongRecord();
     TestFileErrors();
     TestLeavesOtherGamesAlone();
     TestSaveInProgress();

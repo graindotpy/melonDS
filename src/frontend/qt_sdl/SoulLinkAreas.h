@@ -25,20 +25,24 @@
 // it, is forgotten. Once both players have restarted, the partner can catch
 // there again.
 //
-// This keeps that list in a small text file beside the save. It behaves as if
-// it were part of the save: it is only updated when the game saves, and an
-// older copy of the save gets back only what was known when it was made.
+// This notes the list each time the game saves, in a small text file beside
+// the save, and puts it back when that same save is loaded. So a restart never
+// makes a difference, and going back to a backup brings back the list as it was
+// in that backup. A save it has no note of is left as the add-on has it: a
+// wrongly restored area would send living Pokemon to the graveyard.
 //
-// Only this player's own list is kept. The partner's game sends its own.
+// Both players' lists are kept. The partner's game sends its own as well, but
+// only once connected, and until then this player could catch in those areas.
 //
 // No Qt, sockets or emulator types here, so it can be tested by itself.
 
 #ifndef SOULLINKAREAS_H
 #define SOULLINKAREAS_H
 
+#include <array>
 #include <cstdint>
-#include <map>
 #include <string>
+#include <vector>
 
 class SoulLinkAreas
 {
@@ -60,8 +64,8 @@ public:
         None,
         Restored,       // GetRestoredCount() areas were put back
         RecordDamaged,  // the record made no sense and will be replaced
-        ReadFailed,     // the record is there but can't be read; left alone
-        WriteFailed,
+        ReadFailed,     // the record is there but can't be read; still trying
+        WriteFailed,    // still trying
     };
 
     // Call once per emulated frame, between frames. ram is the DS main RAM,
@@ -83,14 +87,26 @@ public:
         bool operator!=(const SaveID& o) const { return !(*this == o); }
     };
 
-    struct Record
+    // One bit per area, laid out as the add-on has it
+    using List = std::array<uint8_t, 18>;
+
+    // The lists as they were in one save
+    struct Entry
     {
         uint32_t Trainer = 0;
-        std::map<int, uint32_t> Areas;  // area -> save that first held it
+        uint32_t Counter = 0;
+        uint32_t Checksum = 0;
+        List Mine = {};
+        List Partner = {};
 
-        std::string ToText() const;
-        static bool FromText(const std::string& text, Record& out);
+        bool IsFor(const SaveID& id) const;
+        bool SameSave(const Entry& o) const;
     };
+    // Oldest first
+    using Record = std::vector<Entry>;
+
+    static std::string ToText(const Record& record);
+    static bool FromText(const std::string& text, Record& out);
 
 private:
     enum class Phase
@@ -102,10 +118,11 @@ private:
     };
 
     Event Restore(uint8_t* ram, uint32_t ramMask, const SaveID& id, Storage& storage);
-    // Notes the list as it is in the save being made...
+    // Notes the lists as they are in the save being made...
     void TakeSnapshot(const uint8_t* ram, uint32_t ramMask);
     // ...and stores it once that save is on the cartridge.
-    Event Commit(Storage& storage);
+    void Commit();
+    Event Write(Storage& storage);
 
     Phase CurPhase = Phase::Idle;
     uint32_t LastTicks = 0;
@@ -114,10 +131,12 @@ private:
 
     SaveID Current;             // the save in the game's memory
     bool Saving = false;        // it isn't on the cartridge yet
-    Record Snapshot;            // the list that belongs to it, while Saving
+    Entry Snapshot;             // the lists that belong to it, while Saving
 
     Record Known;
-    std::string StoredText;     // what the record file holds, as far as we know
+    bool NeedsWrite = false;    // Known has something the file doesn't
+    bool Failing = false;       // the last read or write went wrong
+    uint32_t RetryTicks = 0;
     int RestoredCount = 0;
 };
 

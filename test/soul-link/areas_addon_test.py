@@ -226,6 +226,14 @@ class Player:
         else:
             self.stored[self.counter & 1] = data
 
+    def backup(self):
+        return bytes(self.chip), dict(self.stored), self.counter
+
+    def load(self, backup):
+        ctypes.memmove(self.chip, backup[0], len(self.chip))
+        self.stored, self.counter = dict(backup[1]), backup[2]
+        self.boot()
+
     def bits(self, addr):
         b = self.r(addr, 18)
         return [i for i in range(144) if b[i >> 3] >> (i & 7) & 1]
@@ -361,6 +369,52 @@ def main():
     link(a, b)
     assert a.party() == b.party() == [16, 20]
     print('death after saving: not taken for part of the save')
+
+    # Going back to a backup, failing where the newer save has a living pair,
+    # and then going back to the newer save
+    for switching in ((0,), (1,), (0, 1)):
+        players = pair()
+        restart(*players, orders['both at once'])
+        early = [p.backup() for p in players]
+        for p in players:
+            p.battle(30, CAUGHT)
+            link(*players)
+        players[0].battle(31, FLED)
+        link(*players)
+        for _ in range(3):
+            for p in players:
+                p.save()
+        late = [p.backup() for p in players]
+        for i in switching:
+            players[i].load(early[i])
+        if len(switching) == 2:
+            link(*players)
+        for i in switching:
+            players[i].battle(30, DEFEATED)
+            if len(switching) == 2:
+                link(*players)
+            players[i].save()
+        for i in range(2):
+            players[i].load(late[i])
+        link(*players)
+        assert [p.party() for p in players] == [[16, 30]] * 2
+        assert not players[1].battle(31, CAUGHT)
+    print('back and forth between backups: no mix-up')
+
+    # The partner plays before the player who failed is there
+    a, b = pair()
+    a.battle(20, DEFEATED)
+    link(a, b)
+    a.save()
+    b.save()
+    a.boot()
+    b.boot()
+    for _ in range(40):
+        b.tick()
+    assert not b.battle(20, CAUGHT)
+    link(a, b)
+    assert b.party() == [16]
+    print('partner plays alone first: area still failed')
 
     # Random play. Two pairs get the same luck; one pair keeps saving and
     # restarting, and must end up exactly like the pair that never does.

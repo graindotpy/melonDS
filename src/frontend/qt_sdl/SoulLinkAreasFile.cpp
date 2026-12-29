@@ -47,8 +47,8 @@ public:
                 f.fileName().toUtf8().constData(), f.errorString().toUtf8().constData());
             return ReadResult::Failed;
         }
-        // The real thing is at most a few kilobytes
-        QByteArray data = f.read(64 * 1024);
+        // The real thing is at most a few hundred kilobytes
+        QByteArray data = f.read(8 * 1024 * 1024);
         if (f.error() != QFileDevice::NoError) return ReadResult::Failed;
         text = data.toStdString();
         return ReadResult::Ok;
@@ -95,9 +95,9 @@ std::string SoulLinkAreasFile::Frame(NDS& nds, const std::string& savePath)
         Log(LogLevel::Error, "SoulLinkAreas: The record beside %s is damaged\n", savePath.c_str());
         return "Soul link: the list of failed areas is damaged, starting a new one";
     case SoulLinkAreas::Event::ReadFailed:
-        return "Soul link: could not read the list of failed areas";
+        return "Soul link: could not read the list of failed areas, trying again";
     case SoulLinkAreas::Event::WriteFailed:
-        return "Soul link: could not save the list of failed areas";
+        return "Soul link: could not save the list of failed areas, trying again";
     }
     return "";
 }
