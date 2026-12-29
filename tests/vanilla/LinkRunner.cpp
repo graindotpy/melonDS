@@ -217,8 +217,9 @@ API void link_frame(Console* con, u32 keys, int x, int y)
 // Time that passes without a frame, as if the emulator were paused
 API void link_wait(Console* con, u32 ms) { Of(con).AddedMs += ms; Of(con).Service(*con->DS); }
 
+// Right after ds_load_state: whether the emulator would keep that state
+API int link_fits(Console* con) { return Of(con).Link.Fits(*con->DS); }
 // After ds_load_state
-API int link_state_fits(Console* con) { return Of(con).Link.Fits(*con->DS); }
 API void link_state_loaded(Console* con) { Of(con).Link.StateLoaded(*con->DS); }
 
 API int link_active(Console* con) { return Of(con).Link.Active(); }
