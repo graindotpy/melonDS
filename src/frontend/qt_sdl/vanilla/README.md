@@ -66,7 +66,7 @@ player should know:
 - It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also
   in the Distortion World and the Safari Zone.
 
-## Rules
+## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
   places named in `GameWrites()`, with `Context::WriteGame`.
@@ -88,6 +88,11 @@ player should know:
 Messages arrive in order. `PeerJoined` comes when a player appears, when their
 game restarts and when anything was lost, so send the full state from there and
 only changes after that. Keep a message under `kMaxMessage` bytes.
+
+## The features
+
+- `multiplayer`: players see each other in the overworld
+- `rules`: the soul link rules, see [RULES.md](RULES.md)
 
 ## Following Pokemon
 

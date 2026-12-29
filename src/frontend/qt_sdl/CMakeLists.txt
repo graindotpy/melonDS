@@ -54,6 +54,8 @@ set(SOURCES_QT_SDL
     vanilla/Multiplayer.cpp
     vanilla/Items.cpp
     vanilla/Hms.cpp
+    vanilla/Rules.cpp
+    vanilla/RulesPokemon.cpp
     vanilla/Followers.cpp
     vanilla/FollowerArt.cpp
     vanilla/Menu.cpp
