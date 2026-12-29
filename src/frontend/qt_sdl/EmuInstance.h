@@ -175,6 +175,14 @@ public:
     // the held DS buttons (bit i = buttonNames[i]), using the player's own
     // DS button mapping.
     melonDS::u32 pollMenuButtons();
+
+    // While a menu or dialog is in control of a game that keeps running, the
+    // game gets no input. Each hold needs its own release.
+    void holdGameInput();
+    void releaseGameInput();
+
+    // The inserted game was patched for a two-player soul link run
+    bool isSoulLinkGame();
     std::shared_ptr<SDL_mutex> getJoyMutex() { return joyMutex; }
 
     void touchScreen(int x, int y);
@@ -398,6 +406,8 @@ private:
     melonDS::u32 hotkeyPress, hotkeyRelease;
 
     melonDS::u32 inputMask;
+
+    std::atomic<int> gameInputHolds{0};
 
     bool isTouching;
     melonDS::u16 touchX, touchY;

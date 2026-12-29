@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <atomic>
 #include <optional>
 #include <thread>
 #include <chrono>
@@ -405,7 +406,7 @@ struct Peer
 
 struct Net
 {
-    int mode = 0;                       // 0 off, 1 host, 2 join
+    std::atomic<int> mode{0};           // 0 off, 1 host, 2 join (the Qt thread reads it too)
     char joinIP[64] = "127.0.0.1";
     bool started = false;
     SOCKET listener = INVALID_SOCKET;
@@ -1522,6 +1523,13 @@ void MpOnlineGetStatus(MpOnlineStatus* out)
     if (!out) return;
     std::lock_guard<std::mutex> lk(mpnet::gUiMx);
     *out = mpnet::gUiStatus;
+}
+
+bool MpSessionActive()
+{
+    std::lock_guard<std::mutex> lk(mpnet::gUiMx);
+    if (mpnet::gUiReq.want) return mpnet::gUiReq.want != 3;
+    return mpnet::gNet.mode != 0;
 }
 
 

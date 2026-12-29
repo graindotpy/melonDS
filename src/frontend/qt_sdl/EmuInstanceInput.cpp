@@ -467,11 +467,35 @@ void EmuInstance::inputProcess()
     hotkeyPress = hotkeyMask & ~lastHotkeyMask;
     hotkeyRelease = lastHotkeyMask & ~hotkeyMask;
     lastHotkeyMask = hotkeyMask;
+
+    if (gameInputHolds > 0)
+    {
+        // only the hotkeys that also work while the game is paused
+        constexpr u32 allowed = (1 << HK_Pause) | (1 << HK_Reset) | (1 << HK_FrameStep) |
+            (1 << HK_FrameLimitToggle) | (1 << HK_FullscreenToggle) | (1 << HK_Menu) |
+            (1 << HK_SwapScreens) | (1 << HK_SwapScreenEmphasis);
+        inputMask = 0xFFF;
+        hotkeyMask &= allowed;
+        hotkeyPress &= allowed;
+    }
     SDL_UnlockMutex(joyMutex.get());
+}
+
+void EmuInstance::holdGameInput()
+{
+    gameInputHolds++;
+    releaseScreen(); // the covered screen won't see the end of a touch
+}
+
+void EmuInstance::releaseGameInput()
+{
+    gameInputHolds--;
 }
 
 void EmuInstance::touchScreen(int x, int y)
 {
+    if (gameInputHolds > 0) return;
+
     touchX = x;
     touchY = y;
     isTouching = true;

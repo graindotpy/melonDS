@@ -84,9 +84,10 @@ GameMenu::GameMenu(QMenuBar* source, QWidget* parent)
     open();
 }
 
-void GameMenu::setContext(bool game, const QPixmap& icon, const QString& title, const QString& subtitle)
+void GameMenu::setContext(bool game, bool gamePaused, const QPixmap& icon, const QString& title, const QString& subtitle)
 {
     inGame = game;
+    paused = gamePaused;
     gameIcon = icon;
     gameTitle = title;
     gameSubtitle = subtitle;
@@ -460,7 +461,7 @@ void GameMenu::paintEvent(QPaintEvent*)
         pf.setBold(true);
         pf.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
         p.setFont(pf);
-        QString status = inGame ? "PAUSED" : "MENU";
+        QString status = !inGame ? "MENU" : paused ? "PAUSED" : "RUNNING";
         int pw = QFontMetrics(pf).horizontalAdvance(status) + 26;
         QRectF pill(panel.center().x() - pw / 2.0, std::max(used.bottom(), subR.top()) + 16, pw, 24);
         p.fillPath(rounded(pill, 12), inGame ? Accent : Border);

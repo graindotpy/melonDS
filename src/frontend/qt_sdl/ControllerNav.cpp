@@ -45,6 +45,7 @@ enum
 const int kPollMs = 16;
 const int kRepeatDelayMs = 380;
 const int kRepeatRateMs = 85;
+const int kMaxReleasePolls = 60;
 
 bool isDirection(int b)
 {
@@ -93,6 +94,10 @@ bool ControllerNav::shouldNavigate() const
 
     if (active == window)
         return window->isOverlayActive();
+
+    // extra emulator windows are children of the first, but aren't its dialogs
+    if (qobject_cast<MainWindow*>(active))
+        return false;
 
     MainWindow* owner = owningMainWindow(active->window() == active ? active->parentWidget() : active);
     if (owner == window)
@@ -205,11 +210,39 @@ void ControllerNav::handlePress(int button, bool repeat)
     }
 }
 
+// A soul link game keeps running under dialogs like Host Online Game, so the
+// controller must not play it while driving one, nor until its buttons are up
+// (or about a second has passed, in case a worn stick never reads as let go).
+void ControllerNav::updateInputHold(bool nav)
+{
+    if (nav)
+    {
+        releasePolls = 0;
+        if (holdsInput || !emuInstance->isSoulLinkGame()) return;
+        holdsInput = true;
+        emuInstance->holdGameInput();
+    }
+    else if (holdsInput && (heldMask == 0 || ++releasePolls >= kMaxReleasePolls))
+    {
+        holdsInput = false;
+        emuInstance->releaseGameInput();
+    }
+}
+
+void ControllerNav::stop()
+{
+    timer.stop();
+    heldMask = 0;
+    updateInputHold(false);
+}
+
 void ControllerNav::poll()
 {
     u32 mask = emuInstance->pollMenuButtons();
 
     bool nav = shouldNavigate();
+    if (!nav) heldMask = mask;
+    updateInputHold(nav);
     if (!nav)
     {
         active = false;

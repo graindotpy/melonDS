@@ -4,11 +4,14 @@ on:
   push:
     branches:
       - master
-      - soul-link
-  pull_request:
-    branches:
-      - soul-link
+  # soul-link is only built when someone asks for it (Actions tab, "Run workflow"),
+  # to keep Actions usage low
   workflow_dispatch:
+    inputs:
+      arm64:
+        description: Also build for ARM64
+        type: boolean
+        default: false
 
 # If several PRs are merged in quick succession, cancel the older in-progress
 # build so only the build for the newest master commit finishes.
@@ -27,11 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - name: x86_64
-            image: windows-2025-vs2026
-          - name: arm64
-            image: windows-11-arm
+        arch: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.arm64
+          && '[{"name":"x86_64","image":"windows-2025-vs2026"}]'
+          || '[{"name":"x86_64","image":"windows-2025-vs2026"},{"name":"arm64","image":"windows-11-arm"}]') }}
 
     name: ${{ matrix.arch.name }}
     runs-on: ${{ matrix.arch.image }}
