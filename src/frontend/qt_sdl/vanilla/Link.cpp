@@ -93,7 +93,7 @@ bool EncodeCall(u32 from, u32 to, u8* out)
 
 bool MakeHook(const VpHook& h, const u8* now, std::vector<u8>& after)
 {
-    switch (h.kind)
+    switch (VP_HOOK_KIND(h.kind))
     {
     case VP_HOOK_CALL:
         {
@@ -128,8 +128,8 @@ bool MakeHook(const VpHook& h, const u8* now, std::vector<u8>& after)
 
 u32 HookLength(const VpHook& h)
 {
-    if (h.kind == VP_HOOK_ENTRY) return (h.site & 2) ? 14 : 12;
-    return (h.kind == VP_HOOK_HALF) ? 2 : 4;
+    if (VP_HOOK_KIND(h.kind) == VP_HOOK_ENTRY) return (h.site & 2) ? 14 : 12;
+    return (VP_HOOK_KIND(h.kind) == VP_HOOK_HALF) ? 2 : 4;
 }
 
 std::string Hex(const std::vector<u8>& data)
@@ -222,6 +222,7 @@ bool Link::Apply(const Settings& get)
     changes.clear();
     hooks.clear();
     blocks.clear();
+    parts.clear();
     settings.clear();
     enabled = 0;
     active = false;
@@ -236,8 +237,11 @@ bool Link::Apply(const Settings& get)
     {
         const int on = get(f->Key(), f->OnByDefault() ? 1 : 0);
         settings[f->Key()] = on;
-        if (on) want |= 1u << f->Id();
         for (const Option& o : f->Options()) settings[o.key] = get(o.key, o.def);
+        const u32 has = on ? f->Parts([this](const std::string& key) { return settings[key]; }) : 0;
+        if (!has) continue;
+        want |= 1u << f->Id();
+        parts[f->Id()] = has | 1;
     }
 
     // Know every hook, so that a savestate made with other settings can be put right
@@ -252,7 +256,7 @@ bool Link::Apply(const Settings& get)
 
     for (const Change& h : hooks)
     {
-        if (!(enabled & (1u << h.feature))) continue;
+        if (!Wanted(h)) continue;
         memcpy(rom + h.romOffset, h.after.data(), h.after.size());
         changes.push_back(h);
     }
@@ -301,7 +305,8 @@ bool Link::AddHooks(int id, const u8* code, u32 len)
 
         Change c;
         c.feature = id;
-        c.kind = h.kind;
+        c.kind = VP_HOOK_KIND(h.kind);
+        c.part = VP_HOOK_PART(h.kind);
         c.address = h.site;
         c.overlay = h.overlay;
         c.romOffset = offset;
@@ -313,6 +318,13 @@ bool Link::AddHooks(int id, const u8* code, u32 len)
         hooks.push_back(std::move(c));
     }
     return true;
+}
+
+bool Link::Wanted(const Change& hook) const
+{
+    if (!(enabled & (1u << hook.feature))) return false;
+    const auto it = parts.find(hook.feature);
+    return it == parts.end() || (it->second & (1u << hook.part)) != 0;
 }
 
 std::string Link::ChangesAsText() const
@@ -390,7 +402,7 @@ bool Link::PatchMemory(NDS& nds)
             if (!ours) same = nds.MainRAM[at & nds.MainRAMMask] == rom[off];
         }
         if (!same) continue;
-        const std::vector<u8>& want = (enabled & (1u << h.feature)) ? h.after : h.before;
+        const std::vector<u8>& want = Wanted(h) ? h.after : h.before;
         u8* now = &nds.MainRAM[h.address & nds.MainRAMMask];
         if (!memcmp(now, want.data(), size)) continue;
         memcpy(now, want.data(), size);
