@@ -473,6 +473,35 @@ static void kill(uint8_t* save, uint32_t pid, uint32_t otid)
     }
 }
 
+// For an area that is opened again. It stays where it is
+static void revive(uint8_t* save, uint32_t pid, uint32_t otid)
+{
+    const uint16_t none = 0;
+    void* party = SaveParty(save);
+    void* boxes = SaveBoxes(save);
+    uint32_t b, s;
+    int i;
+    for (i = PartyCount(party) - 1; i >= 0; i--)
+    {
+        Mon* mon = PartyMon(party, i);
+        if (mon->words[0] != pid || GetValue(mon, OT_ID, 0) != otid || !isDead(mon) || GetValue(mon, SPECIES, 0) == SHEDINJA) continue;
+        SetValue(mon, MARK, &none);
+        tell(RULES_EV_REVIVED, GetValue(mon, SPECIES, 0), -1, pid);
+        box.changes++;
+    }
+    for (b = 0; b < BOXES; b++) for (s = 0; s < SLOTS; s++)
+    {
+        BoxMon* mon = MonInBox(boxes, b, s);
+        uint32_t species;
+        if (mon->words[0] != pid || (species = GetBoxValue(mon, SPECIES, 0)) == 0 || species == SHEDINJA
+            || GetBoxValue(mon, OT_ID, 0) != otid || GetBoxValue(mon, MARK, 0) != RULES_DEAD) continue;
+        SetBoxValue(mon, MARK, &none);
+        BoxesChanged();
+        tell(RULES_EV_REVIVED, species, b, pid);
+        box.changes++;
+    }
+}
+
 // ---- in the overworld ----
 
 // Nobody but us is about to touch the party or the boxes
@@ -500,6 +529,15 @@ static void follow(uint8_t* save, const RulesOrders* o)
     }
     for (i = 0; i < RULES_BYTES; i++)
     {
+        different |= (s->failed[i] | s->lost[i] | s->died[i]) & o->open[i];
+        different |= s->used[i] & o->unuse[i];
+        s->used[i] &= ~o->unuse[i];
+        s->failed[i] &= ~o->open[i];
+        s->lost[i] &= ~o->open[i];
+        s->died[i] &= ~o->open[i];
+    }
+    for (i = 0; i < RULES_BYTES; i++)
+    {
         const uint8_t lost = o->setLost ? o->lost[i] : s->lost[i];
         const uint8_t failed = s->failed[i] | (o->failed[i] & ~s->used[i]);   // not if we just caught one there
         const uint8_t used = s->used[i] | o->used[i] | failed;
@@ -519,6 +557,7 @@ static void follow(uint8_t* save, const RulesOrders* o)
         different = 1;
     }
     if (different) changed();
+    for (i = 0; i < RULES_REVIVES; i++) if (o->revive[i].pid || o->revive[i].otid) revive(save, o->revive[i].pid, o->revive[i].otid);
     for (i = 0; i < o->kills && i < RULES_KILLS; i++) kill(save, o->kill[i].pid, o->kill[i].otid);
 }
 

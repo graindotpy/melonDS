@@ -84,7 +84,16 @@ enum    // RulesEvent.type
     RULES_EV_FAINTED = 4,   // pid
     RULES_EV_KILLED = 5,    // pid, because of the friend's
     RULES_EV_BURIED = 6,    // pid, value is the box from 0
-    RULES_EV_REFUSED = 7    // area: a ball wasn't thrown
+    RULES_EV_REFUSED = 7,   // area: a ball wasn't thrown
+    RULES_EV_REVIVED = 8    // pid, value is the box from 0, or -1 for the party
+};
+
+enum    // RulesBox.reopen: can the area where the player is be opened again?
+{
+    RULES_REOPEN_NOTHING = 0,   // nobody failed there
+    RULES_REOPEN_YES = 1,
+    RULES_REOPEN_APART = 2,     // only while linked with the friend
+    RULES_REOPEN_DIED = 3       // one that was caught there has died on its own
 };
 
 typedef struct
@@ -97,6 +106,7 @@ typedef struct
 
 #define RULES_EVENTS 32     // a power of two
 #define RULES_KILLS 24
+#define RULES_REVIVES 4
 #define RULES_NAME 24
 
 typedef struct
@@ -112,6 +122,10 @@ typedef struct
     uint8_t used[RULES_BYTES];      // added to used
     uint8_t died[RULES_KEY_BYTES];  // added to died
     struct { uint32_t pid, otid; } kill[RULES_KILLS];
+    // Areas to open again, before any of the above
+    uint8_t open[RULES_BYTES];      // taken out of failed, lost and died
+    uint8_t unuse[RULES_BYTES];     // and out of used
+    struct { uint32_t pid, otid; } revive[RULES_REVIVES];   // pid and otid 0: none
 } RulesOrders;
 
 typedef struct
@@ -128,7 +142,11 @@ typedef struct
     RulesEvent event[RULES_EVENTS];
     uint32_t nameOf;        // the area whose name this is, 0 if none
     uint16_t name[RULES_NAME];      // in the game's characters, 0xFFFF ends it
+    // written by the quick menu (guest/menu.c)
+    uint32_t askedArea;
+    uint32_t asked;         // goes up with every wish to open askedArea again
     // written by the emulator's half
+    uint32_t reopen;
     uint32_t nameWanted;
     uint32_t dupes;         // 1: with the dupes clause
     uint32_t friendHere;    // 1: with the rules on, and this save could be linked with theirs
