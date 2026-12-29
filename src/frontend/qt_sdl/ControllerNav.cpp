@@ -214,7 +214,7 @@ void ControllerNav::handlePress(int button, bool repeat)
     }
 }
 
-// A soul link game keeps running under dialogs like Host Online Game, so the
+// A game with a friend keeps running under dialogs like Host Online Game, so the
 // controller must not play it while driving one, nor until its buttons are up
 // (or about a second has passed, in case a worn stick never reads as let go).
 void ControllerNav::updateInputHold(bool nav)
@@ -222,7 +222,7 @@ void ControllerNav::updateInputHold(bool nav)
     if (nav)
     {
         releasePolls = 0;
-        if (holdsInput || !emuInstance->isSoulLinkGame()) return;
+        if (holdsInput || !emuInstance->isTwoPlayerGame()) return;
         holdsInput = true;
         emuInstance->holdGameInput();
     }

@@ -186,6 +186,8 @@ public:
     bool isSoulLinkGame();
     // The original Platinum with our features added while it runs (vanilla/)
     VanillaHost& getVanilla() { return *vanilla; }
+    // Made for playing with a friend, so it keeps running under menus
+    bool isTwoPlayerGame() { return isSoulLinkGame() || vanilla->link.On(VP_ID_MULTIPLAYER); }
     // Going back in this game would undo things on one player's side only
     bool blocksSavestates() { return isSoulLinkGame() || vanilla->link.BlocksSavestates(); }
     std::string getSavePath() { return ndsSave ? ndsSave->GetPath() : ""; }

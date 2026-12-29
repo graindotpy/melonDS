@@ -492,6 +492,8 @@ MainWindow::MainWindow(int id, EmuInstance* inst, QWidget* parent) :
                 actNPTest = submenu->addAction("NETPLAY GO");
                 connect(actNPTest, &QAction::triggered, this, &MainWindow::onNPTest);*/
             }
+
+            addVanillaMenu(menu);
         }
         {
             QMenu * menu = menubar->addMenu("View");
@@ -2631,7 +2633,7 @@ void MainWindow::saveResumeState()
 {
     if (!globalCfg.GetBool("Saves.ResumeState")) return;
     if (!emuThread->emuIsActive() || !emuInstance->cartInserted()) return;
-    if (emuInstance->isSoulLinkGame()) return; // never resumed, see below
+    if (emuInstance->blocksSavestates()) return; // never resumed, see below
 
     QString filename = QString::fromStdString(emuInstance->getResumeStateName());
     if (!emuThread->saveState(filename))
@@ -2650,7 +2652,7 @@ bool MainWindow::bootROMAndOfferResume(const QStringList& file, QString& errorst
         return true;
 
     // resuming loads a savestate, which a soul link game doesn't allow
-    if (emuInstance->isSoulLinkGame())
+    if (emuInstance->blocksSavestates())
         return true;
 
     QString statename = QString::fromStdString(emuInstance->getResumeStateName());
@@ -2988,9 +2990,68 @@ void MainWindow::updateOverlays()
     if (!any) overlayActive = false;
 }
 
+// The features for the original Pokemon Platinum, as they describe themselves (vanilla/Feature.h)
+void MainWindow::addVanillaMenu(QMenu* menu)
+{
+    VanillaHost& vanilla = emuInstance->getVanilla();
+    if (vanilla.link.Features().empty()) return;
+
+    QMenu* submenu = menu->addMenu("Platinum features");
+    auto set = [this](const std::string& key, int value)
+    {
+        VanillaHost& host = emuInstance->getVanilla();
+        host.SetSetting(key, value);
+        if (host.link.IsGame()) emuInstance->osdAddMessage(0, "Reset the game to use this change");
+    };
+    for (const auto& feature : vanilla.link.Features())
+    {
+        const std::string key = feature->Key();
+        QAction* act = submenu->addAction(feature->Label());
+        act->setMenuRole(QAction::NoRole);
+        act->setCheckable(true);
+        act->setChecked(vanilla.Setting(key) != 0);
+        connect(act, &QAction::triggered, this, [set, key](bool on) { set(key, on ? 1 : 0); });
+
+        // the options are there but grey while the feature is off
+        auto follow = [act](QAction* option)
+        {
+            option->setEnabled(act->isChecked());
+            connect(act, &QAction::toggled, option, &QAction::setEnabled);
+        };
+        const auto options = feature->Options();
+        for (const Vanilla::Option& option : options)
+        {
+            const std::string name = option.key;
+            if (option.choices.empty())
+            {
+                QAction* opt = submenu->addAction(QString::fromStdString("    " + option.label));
+                opt->setMenuRole(QAction::NoRole);
+                opt->setCheckable(true);
+                opt->setChecked(vanilla.Setting(name) != 0);
+                connect(opt, &QAction::triggered, this, [set, name](bool on) { set(name, on ? 1 : 0); });
+                follow(opt);
+                continue;
+            }
+            QMenu* choices = submenu->addMenu(QString::fromStdString("    " + option.label));
+            QActionGroup* group = new QActionGroup(choices);
+            for (int i = 0; i < (int)option.choices.size(); i++)
+            {
+                QAction* opt = choices->addAction(QString::fromStdString(option.choices[i]));
+                opt->setMenuRole(QAction::NoRole);
+                opt->setCheckable(true);
+                opt->setChecked(vanilla.Setting(name) == i);
+                group->addAction(opt);
+                connect(opt, &QAction::triggered, this, [set, name, i]() { set(name, i); });
+            }
+            follow(choices->menuAction());
+        }
+        if (!options.empty()) submenu->addSeparator();
+    }
+}
+
 bool MainWindow::isLinkedToPartner()
 {
-    return emuInstance->isSoulLinkGame() && MpSessionActive();
+    return emuInstance->isTwoPlayerGame() && MpSessionActive();
 }
 
 void MainWindow::acquireOverlayPause()

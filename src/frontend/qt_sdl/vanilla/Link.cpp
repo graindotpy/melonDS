@@ -217,7 +217,8 @@ bool Link::Apply(const Settings& get)
     blocks.clear();
     settings.clear();
     enabled = 0;
-    active = running = false;
+    active = false;
+    running = false;
     bootsSeen = 0;
     helloDue = true;
     if (!isGame) return false;
@@ -499,7 +500,7 @@ void Link::Hello()
     if (!session || !myRole) return;
     u8 data[16] = { kProtocol, (u8)(running ? 1 : 0) };
     Put16(data + 2, sendSeq);
-    Put32(data + 4, running ? enabled : 0);
+    Put32(data + 4, running ? enabled.load() : 0);
     Put32(data + 8, build);
     Put32(data + 12, epoch);
     SendTagged(0, data, sizeof(data));

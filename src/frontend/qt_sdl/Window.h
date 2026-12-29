@@ -254,6 +254,7 @@ private:
     void releaseOverlayPause(int attempt = 0);
     void dropOverlayInputHold();
     bool isLinkedToPartner();
+    void addVanillaMenu(QMenu* menu);
     bool refuseStateLoad();
     void applyMenuBarVisibility();
 

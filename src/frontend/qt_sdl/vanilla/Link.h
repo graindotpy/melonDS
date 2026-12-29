@@ -24,6 +24,7 @@
 // few redirected calls, and the code they lead to is put in memory the game
 // never uses. With every feature off, or any other game, nothing is touched.
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -136,8 +137,10 @@ private:
     Host& host;
     std::vector<std::unique_ptr<Feature>> features;
 
-    bool isGame = false, active = false, running = false;
-    u32 enabled = 0;            // bit n: feature n
+    // The menus read these three from another thread
+    std::atomic<bool> isGame { false }, active { false };
+    std::atomic<u32> enabled { 0 };     // bit n: feature n
+    bool running = false;
     u32 build = 0;              // of all our code
     std::map<std::string, int> settings;
     u8* rom = nullptr;          // the cartridge's, with the changes in it
