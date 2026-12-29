@@ -1,5 +1,5 @@
-// Rare Candies that never run out, a level cap, evolutions without a trade, and
-// TMs that can be used again.
+// Rare Candies that never run out, a level cap, evolutions without a trade,
+// TMs that can be used again, and honey trees without the wait.
 // Each is a part of its own: its changes are only made if it is switched on.
 //
 // The level cap: a Pokemon at the cap is treated like one at level 100 by the
@@ -280,6 +280,52 @@ static int keepTM(void* bag, uint16_t item, uint16_t count, int heap)
     return 1;
 }
 VP_CALL_PART(ITEMS_PART_TM, 0x020865F8, VP_STATIC, 0x0207D60C, keepTM);         // in TeachMove
+
+// ---- honey trees ---------------------------------------------------------
+// The Pokemon is there as soon as the honey is on the tree, not after six hours.
+// The game picks it at that moment anyway, with the same random numbers and the
+// same chances, also the one in ten for none at all. Only the wait is left out:
+// nothing in the save is different from a tree whose time has come.
+enum { TREE_BARE = 1, TREE_WAITING = 2, TREE_ENCOUNTER = 3 };
+
+#define HoneyTree_GetTreeSlatherStatus ((uint16_t (*)(void*))VP_FN(0x021EFB94))
+#define ScrCmd_SlatherHoneyTree     ((int (*)(void*))VP_FN(0x0204346C))
+#define ScriptContext_Call          ((void (*)(void*, const uint8_t*))VP_FN(0x0203E81C))
+
+typedef struct { uint8_t unused[8]; const uint8_t* next; uint8_t unused2[0x74]; void* field; } ScriptContext;
+_Static_assert(sizeof(ScriptContext) == 0x84, "ScriptContext");
+
+// A tree that got its honey earlier, maybe without this, has waited long enough too
+static uint16_t treeStatus(void* fieldSystem)
+{
+    const uint16_t status = HoneyTree_GetTreeSlatherStatus(fieldSystem);
+    return (status == TREE_WAITING) ? TREE_ENCOUNTER : status;
+}
+VP_CALL_PART(ITEMS_PART_HONEY, 0x02043498, VP_STATIC, 0x021EFB94, treeStatus);  // in ScrCmd_GetHoneyTreeStatus
+
+// The tree's script says that the honey is on (13 bytes), and then lets go of
+// everyone and ends (4). Right behind that is its part for a tree with a Pokemon.
+// So we have it say that from a copy which returns, and return to there.
+enum { SCRIPT_MESSAGE = 13, SCRIPT_END = 4, SCRIPT_CMD_RETURN = 27 };
+
+static int slatherTree(ScriptContext* script)
+{
+    static uint8_t message[SCRIPT_MESSAGE + 2];
+    const int result = ScrCmd_SlatherHoneyTree(script);
+    int i;
+
+    if (HoneyTree_GetTreeSlatherStatus(script->field) == TREE_BARE)
+    {
+        box.honeyWasted++;
+        return result;
+    }
+    for (i = 0; i < SCRIPT_MESSAGE; i++) message[i] = script->next[i];
+    message[SCRIPT_MESSAGE] = SCRIPT_CMD_RETURN;
+    script->next += SCRIPT_MESSAGE + SCRIPT_END;
+    ScriptContext_Call(script, message);
+    return result;
+}
+VP_HOOK(VP_HOOK_WORD | VP_PART(ITEMS_PART_HONEY), 0x020EB0F4, VP_STATIC, 0x0204346D, slatherTree);  // in gFieldScriptCommands
 
 // --------------------------------------------------------------------------
 static void field(void* fieldSystem)

@@ -68,6 +68,15 @@ player should know:
 - It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also
   in the Distortion World and the Safari Zone.
 
+## Honey trees
+
+An option of "items". Honey on a tree brings its Pokemon at once: the battle comes
+right after "The bark was slathered with Honey", not six hours later. Trees that
+already had honey on them have waited long enough too, so press A there. The game
+picks the Pokemon when the honey goes on, so the species, the chances and the
+random numbers are the original's, also the one in ten for no Pokemon at all. The
+emulator says so then, because the game doesn't. Nothing new is in the save.
+
 ## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to

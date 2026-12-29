@@ -9,13 +9,14 @@ from platinum import AGENT, BOX, Platinum, bl, enum, new_game
 RULES = {"Vanilla.Rules": 1}
 SAVE_AT, SAVE_SIZE = 0x4428, 88         # rules.h: RULES_SAVE_OFFSET
 DEAD = 0xD1ED
-ROUTE_201, ROUTE_202, ROUTE_203 = 16, 17, 18
+ROUTE_201, ROUTE_202, ROUTE_203, ROUTE_207 = 16, 17, 18, 22
 STARTER = (16, 24)                      # met there, and as a gift
 BIDOOF, STARLY, SHINX, TURTWIG, CHIMCHAR, MUNCHLAX, MAGIKARP = 399, 396, 403, 387, 390, 446, 129
 NINJASK, SHEDINJA, BIBAREL, SNORLAX, KRICKETOT, BURMY = 291, 292, 400, 143, 401, 412
 YOUNGSTER = 2                           # Tristan, with a Lv 5 Burmy
 CHERYL = 608
-LABELS = {ROUTE_202: ("MAP_HEADER_ROUTE_202", 170, 830), ROUTE_203: ("MAP_HEADER_ROUTE_203", 210, 750)}
+LABELS = {ROUTE_202: ("MAP_HEADER_ROUTE_202", 170, 830), ROUTE_203: ("MAP_HEADER_ROUTE_203", 210, 750),
+          ROUTE_207: ("MAP_HEADER_ROUTE_207", 310, 710, 0)}     # in front of its honey tree
 
 
 # ---- what is in the game's memory, read without any of the code under test ----
@@ -208,6 +209,21 @@ def in_the_grass(game, partner=0, safari=False):
             game.run(1000)
             return ready_to_choose(game)
     raise TimeoutError("nothing in the grass")
+
+
+def at_the_honey_tree(game):
+    """On Route 207, up to the first choice. Needs the option to skip the wait"""
+    agent(game)
+    game.give_item("ITEM_HONEY", 1)
+    game.warp(*LABELS[ROUTE_207])
+    game.run(60)
+    game.remove_agent()
+    for _ in range(12):
+        game.press("a", 3, 27)
+        if game.u32(game.u32(game.field) + 4):
+            game.run(900)
+            return ready_to_choose(game)
+    raise TimeoutError("nothing in the tree")
 
 
 def ready_to_choose(game):
@@ -418,6 +434,30 @@ class Encounters(Rules):
         self.assertEqual(len(party(game)), 2)
         self.assertEqual(Record(game).failed, {ROUTE_202})
         game.close()
+
+
+class HoneyTrees(Rules):
+    ON = dict(RULES, **{"Vanilla.Items": 1, "Vanilla.InstantHoneyTrees": 1})
+
+    def test_both_catch(self):
+        self.link({"settings": self.ON}, {"settings": self.ON})
+        for game in (self.a, self.b):
+            at_the_honey_tree(game)
+            throw(game)
+            back_to_walking(game, (4, 4))
+            self.assertEqual((Record(game).used, Record(game).failed), ({ROUTE_207}, set()))
+            self.assertEqual(len(party(game)), 3)
+        self.pair.run(1500)
+        for game in (self.a, self.b):
+            self.said(game, "are linked now (Route 207)")
+
+    def test_one_flees(self):
+        self.link({"settings": self.ON}, {"settings": self.ON})
+        at_the_honey_tree(self.a)
+        run_away(self.a)
+        self.pair.run(300)
+        self.assertEqual(Record(self.a).failed, {ROUTE_207})
+        self.assertEqual(Record(self.b).lost, {ROUTE_207})
 
 
 class Dupes(Rules):
