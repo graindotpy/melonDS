@@ -79,13 +79,22 @@ picks the Pokemon when the honey goes on, so the species, the chances and the
 random numbers are the original's, also the one in ten for no Pokemon at all. The
 emulator says so then, because the game doesn't. Nothing new is in the save.
 
+## Rotom
+
+An option of "items". The television in the Old Chateau brings Rotom at any time of
+day, not only from 8 in the evening to 4 in the morning. The rest is the original's:
+the question, level 20, one try a day, and never again once it's caught. Only one number in
+the television's script is different, in the emulator's copy of the game
+(`Feature::FileChanges`). There is no code for it in the game's memory, so savestates
+from before it still fit, and players with a version from before it can still be linked.
+
 ## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
   places named in `GameWrites()`, with `Context::WriteGame`.
 - Change as little of the game as possible, always through `VP_CALL` and the
   other hooks. They are checked against the ROM, listed in the log, and applied
-  whenever the game loads the overlay. Not below `0x02004000`, which the DS menu
+  whenever the game loads the overlay. For a data file there is `Feature::FileChanges`. Not below `0x02004000`, which the DS menu
   checks. Two features can't change the same place.
 - A feature that is off, or has nothing to do, leaves the game exactly as it was.
   Don't call the game's random number functions, and don't touch the save data

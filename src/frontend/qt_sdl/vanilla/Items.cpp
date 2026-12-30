@@ -17,7 +17,8 @@
 */
 
 // Rare Candies that never run out, the level cap, evolutions without a trade,
-// reusable TMs and honey trees without the wait. The game's half does all of it, see guest/items.c. This one passes
+// reusable TMs, honey trees without the wait, and Rotom at any time of day. The
+// game's half does all of it, see guest/items.c, except for Rotom. This one passes
 // on the settings, says what the cap is, and compares them with the other players'.
 
 #include "Features.h"
@@ -37,12 +38,17 @@ const char* const kLevelCap = "Vanilla.LevelCap";
 const char* const kTrades = "Vanilla.TradeEvolutions";
 const char* const kTMs = "Vanilla.ReusableTMs";
 const char* const kHoney = "Vanilla.InstantHoneyTrees";
+const char* const kRotom = "Vanilla.RotomAnyTime";
+
+// A part without any code in the game, so it isn't in guest/items.h
+constexpr u32 kPartRotom = 6;
+static_assert(kPartRotom > ITEMS_PART_HONEY, "a part of its own");
 
 class Items : public Feature
 {
 public:
     int Id() const override { return VP_ID_ITEMS; }
-    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees"; }
+    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees, Rotom"; }
     const char* Key() const override { return "Vanilla.Items"; }
     const u8* Code() const override { return VanillaBlobs::items; }
     u32 CodeSize() const override { return sizeof(VanillaBlobs::items); }
@@ -55,6 +61,7 @@ public:
             { kTrades, "Trade evolutions without trading", {}, 1 },
             { kTMs, "Reusable TMs", {}, 1 },
             { kHoney, "Honey trees without the wait", {}, 1 },
+            { kRotom, "Rotom at any time of day", {}, 1 },
         };
     }
 
@@ -64,7 +71,16 @@ public:
             | (CapMode(setting(kLevelCap)) ? 1u << ITEMS_PART_CAP : 0)
             | (setting(kTrades) ? 1u << ITEMS_PART_TRADE : 0)
             | (setting(kTMs) ? 1u << ITEMS_PART_TM : 0)
-            | (setting(kHoney) ? 1u << ITEMS_PART_HONEY : 0);
+            | (setting(kHoney) ? 1u << ITEMS_PART_HONEY : 0)
+            | (setting(kRotom) ? 1u << kPartRotom : 0);
+    }
+
+    // The television in the Old Chateau. Its script asks for the time of day, and is
+    // done if that is less than 3, the night. Nothing is less than 0. All else stays:
+    // one try a day, until Rotom is caught.
+    std::vector<FileChange> FileChanges() const override
+    {
+        return { { "the script of the Old Chateau's television", kPartRotom, 0x39A0EBE, { 3, 0 }, { 0, 0 } } };
     }
 
     u32 MessageVersion() const override { return 2; }
@@ -99,8 +115,8 @@ public:
     // own badges. But a difference is most likely a mistake, so say it.
     void PeerJoined(Context& c, int) override
     {
-        const u8 mine[5] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
-            (u8)c.Setting(kTMs), (u8)c.Setting(kHoney) };
+        const u8 mine[6] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
+            (u8)c.Setting(kTMs), (u8)c.Setting(kHoney), (u8)c.Setting(kRotom) };
         c.Send(mine, sizeof(mine));
     }
 
@@ -123,6 +139,8 @@ public:
         onOff("Trade evolutions without trading are", c.Setting(kTrades) != 0, data[2] != 0);
         onOff("Reusable TMs are", c.Setting(kTMs) != 0, data[3] != 0);
         onOff("Honey trees without the wait are", c.Setting(kHoney) != 0, data[4] != 0);
+        // A version from before this one doesn't send it, and there Rotom only comes at night
+        onOff("Rotom at any time of day is", c.Setting(kRotom) != 0, len > 5 && data[5] != 0);
 
         // It comes again after every reset or lost message: say it once
         std::string& told = toldAbout[role];

@@ -73,6 +73,16 @@ struct GameWrite
     u32 maxLen = 0;
 };
 
+// A change to one of the game's data files, such as a script, in the emulator's copy
+// of the game. The game reads the file as usual, so nothing of ours is in memory.
+struct FileChange
+{
+    std::string name;       // what it is, in words: this ends up in the list of changes
+    u32 part = 0;           // only with this part, see Parts
+    u32 romOffset = 0;      // in the original
+    std::vector<u8> before, after;      // of the same length
+};
+
 // What a feature may use while one of its functions runs. Don't keep it.
 class Context
 {
@@ -151,6 +161,8 @@ public:
     // talk. A change to the code inside the game is noticed without it.
     virtual u32 MessageVersion() const { return 1; }
     virtual std::vector<GameWrite> GameWrites() const { return {}; }
+    // Not part of the build that players compare: what it changes must not matter to the others
+    virtual std::vector<FileChange> FileChanges() const { return {}; }
     // While this feature is on, going back with a savestate would be cheating or break the link
     virtual bool BlocksSavestates(const Link&) const { return false; }
 
