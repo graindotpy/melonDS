@@ -75,12 +75,15 @@ struct GameWrite
 
 // A change to one of the game's data files, such as a script, in the emulator's copy
 // of the game. The game reads the file as usual, so nothing of ours is in memory.
+// Also for a place in the game's code, if it is fine that a savestate brings the old one
+// back: that isn't put right, as it is for a hook.
 struct FileChange
 {
     std::string name;       // what it is, in words: this ends up in the list of changes
     u32 part = 0;           // only with this part, see Parts
     u32 romOffset = 0;      // in the original
     std::vector<u8> before, after;      // of the same length
+    u32 beforeSum = 0;      // if `before` is empty: the FNV-1a of what is there, so that no code of the game is in here
 };
 
 // What a feature may use while one of its functions runs. Don't keep it.
