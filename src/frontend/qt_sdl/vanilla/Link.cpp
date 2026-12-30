@@ -326,9 +326,11 @@ bool Link::AddFileChanges(const Feature& feature)
 {
     for (const FileChange& f : feature.FileChanges())
     {
-        const size_t size = f.before.size();
-        if (!size || f.after.size() != size || f.romOffset >= romLen || size > romLen - f.romOffset
-            || memcmp(rom + f.romOffset, f.before.data(), size) != 0)
+        const size_t size = f.after.size();
+        const bool inside = size && f.romOffset < romLen && size <= romLen - f.romOffset;
+        const bool expected = inside && (f.before.empty() ? Fnv(2166136261u, rom + f.romOffset, (u32)size) == f.beforeSum
+            : f.before.size() == size && !memcmp(rom + f.romOffset, f.before.data(), size));
+        if (!expected)
         {
             host.Log("[Vanilla] feature " + std::to_string(feature.Id()) + ": the game isn't as expected (" + f.name + ")\n");
             return false;
@@ -339,7 +341,7 @@ bool Link::AddFileChanges(const Feature& feature)
         c.overlay = kInFile;
         c.name = f.name;
         c.romOffset = f.romOffset;
-        c.before = f.before;
+        c.before.assign(rom + f.romOffset, rom + f.romOffset + size);
         c.after = f.after;
         fileChanges.push_back(std::move(c));
     }

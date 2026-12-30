@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests for the "items" feature in the real game: Rare Candies that never run
 out, the level cap, evolutions without a trade, reusable TMs, honey trees
-without the wait, Rotom at any time of day, and free prizes at the Game Corner.
-See README.md.
+without the wait, Rotom at any time of day, the shop with berries, and free prizes
+at the Game Corner. See README.md.
 
     cd tests/vanilla && python3 -m unittest -v test_items
 """
@@ -41,10 +41,10 @@ HELD = [("POLIWHIRL", "KINGS_ROCK", "POLITOED"), ("ONIX", "METAL_COAT", "STEELIX
 BY_LEVEL, BY_TRADE, BY_ITEM = 0, 1, 3
 
 
-def items(candies=0, cap=OFF, trades=0, tms=0, honey=0, rotom=0, prizes=0):
+def items(candies=0, cap=OFF, trades=0, tms=0, honey=0, rotom=0, berries=0, prizes=0):
     return {"Vanilla.Items": 1, "Vanilla.InfiniteCandies": candies, "Vanilla.LevelCap": cap,
             "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms, "Vanilla.InstantHoneyTrees": honey, "Vanilla.RotomAnyTime": rotom,
-            "Vanilla.FreePrizes": prizes}
+            "Vanilla.BerryShop": berries, "Vanilla.FreePrizes": prizes}
 
 
 class Player:
@@ -690,6 +690,135 @@ class Vanilla(unittest.TestCase):
                           for m in mons], want)
         bag = original.call("SaveData_GetBag", original.call("SaveData_Ptr"))
         self.assertEqual(original.call("Bag_GetItemQuantity", bag, RARE_CANDY, 11), 1)
+
+
+class Berries(unittest.TestCase):
+    """The left clerk of the Poke Mart in Jubilife City"""
+    AIR_MAIL, HEAL_BALL = (enum("items")["ITEM_" + x] for x in ("AIR_MAIL", "HEAL_BALL"))
+    BERRIES = [enum("items")["ITEM_%s_BERRY" % x] for x in
+               ("SITRUS", "CHERI", "CHESTO", "PECHA", "RAWST", "ASPEAR", "PERSIM", "LUM")]
+    SHOP_ITEMS, SHOP_COUNT, SHOP_TYPE = 0x22C, 0x230, 0x245     # in the game's ShopMenu
+
+    def in_the_mart(self, on, city="JUBILIFE", x=2):
+        """The game starts once more, because a savestate brings the shop from before"""
+        self.me = me = Player(items(berries=on, honey=1))
+        self.game = game = me.game
+        game.quiet()
+        game.warp("MAP_HEADER_%s_CITY_MART" % city, x, 7, 0)
+        game.save()
+        self.start_again()
+
+    def start_again(self, **how):
+        me, game = self.me, self.game
+        game.restart(**how)
+        game.continue_game()
+        game.install_agent()
+        me.save = game.call("SaveData_Ptr")
+        me.bag, me.trainer = (game.call("SaveData_Get" + x, me.save) for x in ("Bag", "TrainerInfo"))
+
+    def money(self): return self.game.call("TrainerInfo_Money", self.me.trainer)
+
+    def stock(self):
+        """Talks to the clerk, picks BUY, and gives what is for sale"""
+        g = self.game
+        g.press("a", 3, 57)
+        g.press("a", 3, 117)
+        shop = g.u32(g.u32(g.field + 0x10) + 12)        # what the field task works with
+        count = g.read(shop + self.SHOP_COUNT, 1)[0]
+        return list(struct.unpack("<%dH" % count, g.read(g.u32(shop + self.SHOP_ITEMS), count * 2)))
+
+    def buy(self, line, count=1):
+        """In the list, from its first line, and back to that"""
+        g = self.game
+        for key, times, wait in (("down", line, 12), ("a", 1, 57), ("up", count - 1, 12), ("a", 3, 87),
+                                 ("a", 1, 57), ("up", line, 12)):
+            for _ in range(times):
+                g.press(key, 3, wait)
+
+    def test_buying_and_selling(self):
+        self.in_the_mart(1)
+        self.game.call("TrainerInfo_SetMoney", self.me.trainer, 3000)
+        self.assertEqual(self.stock(), [self.AIR_MAIL, self.HEAL_BALL] + self.BERRIES)
+        for n in range(len(self.BERRIES)):
+            self.buy(2 + n, 1 + n % 3)
+        self.buy(1)
+        self.me.leave_menus()
+        self.assertEqual([self.me.count(b) for b in self.BERRIES], [1 + n % 3 for n in range(8)])
+        self.assertEqual(self.me.count(self.HEAL_BALL), 1)
+        self.assertEqual(self.money(), 3000 - 100 * 15 - 300)
+        self.game.press("a", 3, 57)
+        self.game.press("down", 3, 12)      # SELL
+        self.game.press("a", 3, 150)
+        for _ in range(4):                  # to the berries, where Cheri comes first
+            self.game.press("right", 3, 50)
+        for _ in range(8):
+            if self.me.count(self.BERRIES[1]) < 2:
+                break
+            self.game.press("a", 3, 57)
+        self.me.leave_menus()
+        self.assertEqual(self.me.count(self.BERRIES[1]), 1)
+        self.assertEqual(self.money(), 1200 + 10)
+
+    def test_too_little_money(self):
+        self.in_the_mart(1)
+        self.game.call("TrainerInfo_SetMoney", self.me.trainer, 99)
+        self.stock()
+        self.buy(2)
+        self.me.leave_menus()
+        self.assertEqual((self.me.count(self.BERRIES[0]), self.money()), (0, 99))
+
+    def test_on_and_off_with_the_same_save(self):
+        self.in_the_mart(0)
+        for on in (0, 1, 0):
+            self.start_again(settings=items(berries=on, honey=1))
+            self.assertEqual(self.stock(), [self.AIR_MAIL, self.HEAL_BALL] + (self.BERRIES if on else []))
+
+    def test_other_clerks_are_as_before(self):
+        for city, x in (("JUBILIFE", 3), ("OREBURGH", 2)):
+            with self.subTest(city=city):
+                found = []
+                for on in (1, 0):
+                    self.in_the_mart(on, city, x)
+                    found.append(self.stock())
+                self.assertEqual(*found)
+                self.assertFalse(set(found[0]) & set(self.BERRIES))
+
+    def test_all_other_prices_are_as_before(self):
+        """Items, things for the Underground, seals, and items for Battle Points"""
+        last = (467, 100, 80, 467)
+        found = []
+        for on in (1, 0):
+            self.in_the_mart(on)
+            shop = GUEST + 0x800
+            prices = {}
+            for kind in range(4):
+                self.game.write(shop + self.SHOP_TYPE, bytes([kind]))
+                for item in range(1, last[kind] + 1):
+                    prices[kind, item] = self.game.call("Shop_GetItemPrice", shop, item)
+            found.append(prices)
+        ours, original = found
+        self.assertGreater(len({k for k, v in original.items() if k[0] == 3 and v}), 30, "it has the Battle Points")
+        for item in range(149, 159):        # also Leppa and Oran, which nobody sells
+            self.assertEqual((ours.pop((0, item)), original.pop((0, item))), (100, 20))
+        self.assertEqual(ours, original)
+
+    def test_a_savestate_from_before(self):
+        """It still fits. The shop is the old one then, until the game starts again."""
+        self.in_the_mart(0)
+        state = self.game.store()
+        self.game.restart(settings=items(berries=1, honey=1))
+        self.assertTrue(self.game.fits(state))
+        self.game.warp("MAP_HEADER_JUBILIFE_CITY", 180, 760, 0)      # so that the shop's code is read again
+        self.game.warp("MAP_HEADER_JUBILIFE_CITY_MART", 2, 7, 0)
+        self.assertEqual(self.stock(), [self.AIR_MAIL, self.HEAL_BALL])
+
+    def test_a_different_setting_is_said(self):
+        pair = Pair(*(ready_to_travel(n, LinkedPlatinum(items(honey=1, berries=n == 1))) for n in (1, 2)))
+        pair.connect()
+        pair.run(300)
+        self.assertEqual([[x for x in pair.shown(who) if "other player" in x] for who in "ab"],
+                         [["Berries at the Jubilife Poke Mart are off for the other player"],
+                          ["Berries at the Jubilife Poke Mart are only on for the other player"]])
 
 
 class TwoPlayers(unittest.TestCase):
