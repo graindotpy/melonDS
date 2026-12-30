@@ -28,6 +28,7 @@ namespace
 
 constexpr u32 kSaveData = 0x021C0794;       // SaveData*
 // From SaveData. The game has these in a table, but they never change
+constexpr u32 kTrainerName = 0x7C, kTrainerNameMax = 7;
 constexpr u32 kTrainerId = 0x8C;
 constexpr u32 kParty = 0xAC;
 constexpr u32 kBoxes = 0xCF40;
@@ -144,6 +145,12 @@ std::string FromGameText(const u8* chars, int max)
         }
     }
     return text;
+}
+
+std::string TrainerName(const Context& c)
+{
+    u8 name[2 * kTrainerNameMax];
+    return c.Read(c.Read32(kSaveData) + kTrainerName, name, sizeof(name)) ? FromGameText(name, kTrainerNameMax) : "";
 }
 
 bool ReadPokemon(const Context& c, u32 friendId, std::vector<SavedPokemon>& out, u32& trainerId)

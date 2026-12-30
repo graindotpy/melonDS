@@ -331,6 +331,9 @@ API const char* link_tracker(Console* con)
         + "\"party\":" + pairs(view.party) + ",\"pairs\":" + pairs(view.pairs) + "}").c_str();
 }
 
+// What the local data server would answer
+API const char* link_soul_link(Console* con) { return (Of(con).Text = Vanilla::Json(Of(con).Tracked)).c_str(); }
+
 // Starts over with an empty list, or stops
 API void link_record_writes(Console* con, int on) { Of(con).Link.RecordWrites(on != 0); }
 API u32 link_refused_writes(Console* con) { return Of(con).Link.RefusedWrites(); }

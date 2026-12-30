@@ -64,6 +64,9 @@ static_assert((kKeyCount + 7) / 8 == RULES_KEY_BYTES);
 // Pokemon that came from the friend are linked like our own.
 bool ReadPokemon(const Context& c, u32 friendId, std::vector<SavedPokemon>& out, u32& trainerId);
 
+// The player's own name, plain ASCII. Empty if there's no save
+std::string TrainerName(const Context& c);
+
 // The game's characters up to 0xFFFF, as far as they are plain letters
 std::string FromGameText(const u8* chars, int max);
 

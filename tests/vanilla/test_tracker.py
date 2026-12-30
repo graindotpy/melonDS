@@ -6,7 +6,7 @@ import unittest
 
 from platinum import SOURCE, enum
 from test_rules import (BIDOOF, LINKED, MAGIKARP, ROUTE_202, ROUTE_203, RULES, SHINX, STARLY, STARTER, TURTWIG,
-                        Rules, agent, catch, flee, give, lose_first, party_at, start, to_box)
+                        Rules, agent, catch, flee, give, lose_first, party_at, save_data, start, to_box, trainer_id)
 
 TOGETHER, SPLIT, DEAD, WAITING, SEVERAL, UNKNOWN, NONE = range(7)     # vanilla/Tracker.h: PairState
 NOBODY, AWAY, NOT_YET, IS_LINKED, STRANGER, CROWD = range(6)          # FriendState
@@ -172,7 +172,83 @@ class Tracker(Rules):
             game.record_writes()
         self.pair.run(600)
         for game in (self.a, self.b):
+            game.soul_link()
             self.assertEqual((game.writes(), game.refused_writes), ([], 0))
+
+
+class SoulLinkJson(Rules):
+    """The same, as the local data server gives it out (/soul-link)"""
+    def name(self, game, text):
+        """The game's own letters, and what it has at the end of a text"""
+        letters = b"".join((0x12B + ord(ch) - ord("A")).to_bytes(2, "little") for ch in text)
+        game.write(save_data(game) + 0x7C, letters + b"\xFF\xFF")
+
+    def test_a_pair(self):
+        self.link(LINKED, LINKED)
+        self.name(self.a, "ADAM")
+        self.pair.run(60)
+        seen = self.a.soul_link()
+        self.assertEqual(list(seen), ["playing", "trainer", "friend", "pairs", "lost"])
+        self.assertIs(seen["playing"], True)
+        self.assertEqual(seen["trainer"], {"id": trainer_id(self.a), "name": "ADAM"})
+        self.assertEqual(seen["friend"], {"state": "linked", "id": trainer_id(self.b), "details": True})
+        self.assertGreater(trainer_id(self.a), 0xFFFF)          # with the secret half
+        pair, = [p for p in seen["pairs"] if p["key"] == ROUTE_202]
+        shinx = {"species": SHINX, "form": 0, "level": 30, "name": "SHINX", "box": -1, "dead": False, "details": True}
+        self.assertEqual(pair, {"key": ROUTE_202, "place": "Route 202", "state": "together", "mine": shinx, "theirs": shinx,
+                                "mineMissing": "notYet", "theirsMissing": "notYet"})
+        self.assertEqual(seen["lost"], [])
+        to_box(self.a, 0, 3)
+        self.pair.run(120)
+        for game, mine, theirs in ((self.a, 2, -1), (self.b, -1, 2)):
+            pair, = [p for p in game.soul_link()["pairs"] if p["key"] == ROUTE_202]
+            self.assertEqual((pair["state"], pair["mine"]["box"], pair["theirs"]["box"]), ("split", mine, theirs))
+
+    def test_a_route_lost_without_a_catch(self):
+        self.link()
+        self.assertEqual(self.a.soul_link()["lost"], [])
+        flee(self.b)
+        self.pair.run(400)
+        for game, mine, theirs in ((self.a, "notYet", "noCatch"), (self.b, "noCatch", "notYet")):
+            seen = game.soul_link()
+            self.assertEqual(seen["lost"], [{"key": ROUTE_202, "place": "Route 202", "mineMissing": mine, "theirsMissing": theirs}])
+            self.assertNotIn(ROUTE_202, [p["key"] for p in seen["pairs"]])
+        # the save knows it without the friend, but no longer how
+        self.pair.disconnect()
+        self.pair.run(60)
+        seen = self.b.soul_link()
+        self.assertEqual((seen["friend"]["state"], seen["friend"]["id"]), ("away", trainer_id(self.a)))
+        self.assertEqual([p["key"] for p in seen["lost"]], [ROUTE_202])
+
+    def test_death(self):
+        self.link(LINKED, LINKED)
+        lose_first(self.a)
+        self.pair.run(400)
+        for game in (self.a, self.b):
+            seen = game.soul_link()
+            pair, = [p for p in seen["pairs"] if p["key"] == ROUTE_202]
+            self.assertEqual((pair["state"], pair["mine"]["dead"], pair["theirs"]["dead"]), ("dead", True, True))
+            self.assertEqual(seen["lost"], [])      # it's in the pairs already
+
+    def test_one_side_only(self):
+        self.link()
+        catch(self.a, BIDOOF)
+        self.pair.run(300)
+        pair, = [p for p in self.b.soul_link()["pairs"] if p["key"] == ROUTE_202]
+        self.assertEqual((pair["state"], pair["mine"], pair["mineMissing"], pair["theirs"]["species"]), ("waiting", None, "notYet", BIDOOF))
+
+    def test_alone_and_without_a_game(self):
+        game = start(1, **LINKED)
+        self.addCleanup(game.close)
+        game.run(60)
+        seen = game.soul_link()
+        self.assertEqual((seen["friend"]["state"], seen["friend"]["id"]), ("nobody", None))
+        self.assertEqual({p["state"] for p in seen["pairs"]}, {"unknown"})
+        self.link(LINKED, LINKED)
+        self.pair.run(60)
+        self.pair.restart("a")
+        self.pair.run(60)
+        self.assertEqual(self.a.soul_link(), {"playing": False})
 
 
 if __name__ == "__main__":

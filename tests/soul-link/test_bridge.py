@@ -1,5 +1,7 @@
 """Two real copies of the emulator, playing through a stand-in relay."""
 
+import http.client
+import json
 import os
 import socket
 import struct
@@ -402,6 +404,31 @@ class TrackerWindow(SoulLinkTest):
         self.assertIn("TrackerOpen = true", config)
         again = self.start("Host", config[config.index("[Instance0"):])
         wait_for("the tracker", lambda: self.TITLE in again.cmd("windows"))
+
+
+class LocalDataServer(SoulLinkTest):
+    """What tools on the same computer get to know about the soul link. The pairs
+    themselves need the real game: tests/vanilla/test_tracker.py"""
+
+    def ask(self, path, **headers):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("GET", path, headers=headers)
+        return connection.getresponse()
+
+    def test_soul_link(self):
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            self.port = s.getsockname()[1]
+        emu = self.start("Host", "[LocalAPI]\nEnabled = true\nPort = %d\nAllowedOrigins = \"https://tracker.example\"\n" % self.port)
+        self.assertGreaterEqual(json.load(self.ask("/status"))["api"], 4)
+        reply = self.ask("/soul-link", Origin="https://tracker.example")
+        self.assertEqual((reply.status, reply.headers["Content-Type"]), (200, "application/json"))
+        self.assertEqual(reply.headers["Access-Control-Allow-Origin"], "https://tracker.example")
+        self.assertEqual(json.load(reply), {"playing": False})      # not a game that has the rules
+        self.assertEqual(self.ask("/soul-link", Origin="https://other.example").status, 403)
+        self.assertEqual(self.ask("/soul-link", Host="other.example").status, 403)
+        emu.cmd("action", "Pause")
+        self.assertEqual(json.load(self.ask("/soul-link")), {"playing": False})
 
 
 class BadData(SoulLinkTest):

@@ -37,7 +37,7 @@ def _declare(lib):
             ("link_active", i, [p]), ("link_blocks_savestates", i, [p]), ("link_time", u, [p]),
             ("link_save_path", None, [p, b]), ("link_file", None, [p, b, b]), ("link_known", i, [p, b]), ("link_session", None, [p, u, i]),
             ("link_message", u, [p, out]), ("link_deliver", None, [p, i, b, u]), ("link_peers", u, [p, p, u]),
-            ("link_shown", b, [p, u]), ("link_logged", b, [p, u]), ("link_changes", b, [p]), ("link_tracker", b, [p]),
+            ("link_shown", b, [p, u]), ("link_logged", b, [p, u]), ("link_changes", b, [p]), ("link_tracker", b, [p]), ("link_soul_link", b, [p]),
             ("link_record_writes", None, [p, i]), ("link_refused_writes", u, [p]),
             ("link_write", i, [p, u, ctypes.POINTER(i), ctypes.POINTER(b), ctypes.POINTER(u), out, out])):
         f = getattr(lib, name)
@@ -167,6 +167,10 @@ class LinkedPlatinum(Platinum):
     def tracker(self):
         """What the soul link window shows: see TrackerView in vanilla/Tracker.h"""
         return json.loads(self.lib.link_tracker(self.con))
+
+    def soul_link(self):
+        """What the local data server answers to /soul-link: see LOCAL_API.md"""
+        return json.loads(self.lib.link_soul_link(self.con))
 
     def record_writes(self, on=True):
         self.lib.link_record_writes(self.con, on)

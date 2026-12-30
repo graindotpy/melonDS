@@ -78,7 +78,8 @@ bool operator==(const TrackedPair& a, const TrackedPair& b) { return Fields(a) =
 bool operator==(const TrackerView& a, const TrackerView& b)
 {
     return a.playing == b.playing && a.other == b.other && a.otherDetails == b.otherDetails
-        && a.party == b.party && a.pairs == b.pairs;
+        && a.trainer == b.trainer && a.trainerId == b.trainerId && a.friendId == b.friendId
+        && a.party == b.party && a.pairs == b.pairs && a.lost == b.lost;
 }
 
 void Arrange(TrackerView& view, const TrackedPlayer& mine, const TrackedPlayer& theirs,
@@ -86,16 +87,18 @@ void Arrange(TrackerView& view, const TrackedPlayer& mine, const TrackedPlayer& 
 {
     view.party.clear();
     view.pairs.clear();
+    view.lost.clear();
 
     std::vector<int> keys;
     keys.push_back(kKeyStarter);        // the first of all, and then the places
     for (int key = 1; key < kKeyCount; key++) if (key != kKeyStarter) keys.push_back(key);
     for (int key : keys)
     {
-        if (!Find(mine, key) && !Find(theirs, key)) continue;
         TrackedPair pair = PairOf(view, mine, theirs, key);
+        const bool any = pair.hasMine || pair.hasTheirs;
+        if (!any && pair.state != PairState::Dead) continue;
         pair.place = place(key);
-        view.pairs.push_back(std::move(pair));
+        (any ? view.pairs : view.lost).push_back(std::move(pair));
     }
     std::stable_partition(view.pairs.begin(), view.pairs.end(), [](const TrackedPair& p) { return p.state != PairState::Dead; });
 
@@ -126,6 +129,92 @@ void Arrange(TrackerView& view, const TrackedPlayer& mine, const TrackedPlayer& 
         if (row.state == PairState::Several) row.hasMine = false;
         view.party.push_back(std::move(row));
     }
+}
+
+namespace
+{
+
+std::string Quoted(const std::string& text)
+{
+    std::string out = "\"";
+    for (char ch : text)
+    {
+        if (ch == '"' || ch == '\\') out += '\\';
+        out += (unsigned char)ch < ' ' ? ' ' : ch;
+    }
+    return out + "\"";
+}
+
+const char* Bool(bool b) { return b ? "true" : "false"; }
+
+const char* Word(PairState state)
+{
+    switch (state)
+    {
+    case PairState::Together: return "together";
+    case PairState::Split: return "split";
+    case PairState::Dead: return "dead";
+    case PairState::Waiting: return "waiting";
+    case PairState::Several: return "several";
+    default: return "unknown";
+    }
+}
+
+const char* Word(Missing missing)
+{
+    switch (missing)
+    {
+    case Missing::NoCatch: return "noCatch";
+    case Missing::Died: return "died";
+    case Missing::Lost: return "lost";
+    default: return "notYet";
+    }
+}
+
+const char* Word(FriendState state)
+{
+    switch (state)
+    {
+    case FriendState::Away: return "away";
+    case FriendState::Waiting: return "waiting";
+    case FriendState::Linked: return "linked";
+    case FriendState::Stranger: return "stranger";
+    case FriendState::Crowd: return "crowd";
+    default: return "nobody";
+    }
+}
+
+std::string Json(bool has, const TrackedPokemon& p)
+{
+    if (!has) return "null";
+    return "{\"species\":" + std::to_string(p.species) + ",\"form\":" + std::to_string(p.form)
+        + ",\"level\":" + std::to_string(p.level) + ",\"name\":" + Quoted(p.name) + ",\"box\":" + std::to_string(p.box)
+        + ",\"dead\":" + Bool(p.dead) + ",\"details\":" + Bool(p.details) + "}";
+}
+
+std::string Json(const std::vector<TrackedPair>& pairs, bool mons)
+{
+    std::string out;
+    for (const TrackedPair& p : pairs)
+    {
+        out += (out.empty() ? "{\"key\":" : ",{\"key\":") + std::to_string(p.key) + ",\"place\":" + Quoted(p.place);
+        if (mons)
+            out += std::string(",\"state\":\"") + Word(p.state) + "\",\"mine\":" + Json(p.hasMine, p.mine)
+                + ",\"theirs\":" + Json(p.hasTheirs, p.theirs);
+        out += std::string(",\"mineMissing\":\"") + Word(p.mineMissing) + "\",\"theirsMissing\":\"" + Word(p.theirsMissing) + "\"}";
+    }
+    return "[" + out + "]";
+}
+
+}
+
+std::string Json(const TrackerView& view)
+{
+    if (!view.playing) return "{\"playing\":false}";
+    return "{\"playing\":true,\"trainer\":{\"id\":" + std::to_string(view.trainerId) + ",\"name\":" + Quoted(view.trainer)
+        + "},\"friend\":{\"state\":\"" + Word(view.other) + "\",\"id\":" + (view.friendId ? std::to_string(view.friendId) : "null")
+        + ",\"details\":" + Bool(view.otherDetails) + "},\"pairs\":" + Json(view.pairs, true)
+        + ",\"lost\":" + Json(view.lost, false) + "}";
 }
 
 }

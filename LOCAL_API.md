@@ -95,6 +95,40 @@ instead of 67MHz, which removes that kind of slowdown. It's saved as
 `DSOverclock` under `[Emu]`. Savestates load whichever way it's set, but one
 saved with it on won't load properly in a melonDS build without it.
 
+`GET /soul-link` returns the linked pairs of a soul link played with the original
+Platinum (**System → Platinum features → Soul link rules**), as the soul link tracker window has them:
+both players' Pokémon from one copy of melonDS, without the friend's save.
+`/status` reports `"api":4` when it's available.
+
+```json
+{"playing":true,"trainer":{"id":517124364,"name":"ADAM"},
+ "friend":{"state":"linked","id":181521939,"details":true},
+ "pairs":[{"key":17,"place":"Route 202","state":"together",
+   "mine":{"species":399,"form":0,"level":5,"name":"BIDOOF","box":-1,"dead":false,"details":true},
+   "theirs":{"species":403,"form":0,"level":5,"name":"SHINX","box":-1,"dead":false,"details":true},
+   "mineMissing":"notYet","theirsMissing":"notYet"}],
+ "lost":[{"key":16,"place":"Route 201","mineMissing":"notYet","theirsMissing":"noCatch"}]}
+```
+
+It is `{"playing":false}`, and nothing else, until a save is loaded in that game with
+the rules on. It's as fresh as the tracker window: while a battle or a menu is open, it
+has what was there before.
+
+| Field | Meaning |
+| --- | --- |
+| `trainer.id` | The player's whole trainer ID, 32 bits, with the secret half in the upper 16 |
+| `friend.state` | `nobody` (since the game was started), `away` (was here: what's known of them is from then), `waiting` (here, but the rules haven't started for both), `linked`, `stranger` (this save can't be linked with theirs) or `crowd` (more than two players) |
+| `friend.id` | Trainer ID of the friend this save is linked with, also when they aren't here. `null` if it isn't linked yet |
+| `friend.details` | `false` if the friend's version of melonDS doesn't send more than names. Only means something while they're `away`, `waiting` or `linked` |
+| `pairs` | Everything that can be linked, the dead last. Eggs and others that are never linked aren't in it |
+| `key` | What links two Pokémon: 1 to 143 are the game's numbers for the places they were met, above that are gifts and trades |
+| `state` | `together` (both in the party, or both in the PC), `split`, `dead` (or about to be), `waiting` (one player has none from there yet), `several` (one player has more than one from there, so none is linked) or `unknown` (no friend to compare with) |
+| `mine`, `theirs` | `null` if that player has none. `species` is the National Pokédex number. `box` counts from 0, and is -1 in the party. With `details` false, only `name`, `dead`, and whether `box` is -1 are known; the numbers are 0 |
+| `mineMissing`, `theirsMissing` | Why that player has none, if so: `notYet`, `noCatch` (the encounter got away), `died`, or `lost` (one of those two, but the save doesn't keep which) |
+| `lost` | Places that are lost for both, without a Pokémon on either side |
+
+Names are plain letters: accents are left out, and symbols are `?`.
+
 Every response carries an `X-Melonds-Frame` header with the frame the data was
 read on. Reads happen between frames on the emulation thread, so all the ranges
 in one request come from the same frame.
