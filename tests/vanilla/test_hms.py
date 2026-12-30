@@ -1,4 +1,4 @@
-"""Tests of vanilla/Hms.cpp: HMs that need only the badge. About a minute:
+"""Tests of vanilla/Hms.cpp: HMs that need only the badge, and can be forgotten. About five minutes:
 
     cd tests/vanilla && python3 -m unittest -v test_hms
 """
@@ -7,6 +7,7 @@ import unittest
 
 from linked import LinkedPlatinum
 from platinum import Platinum, enum, ready_to_travel
+from test_items import EXP, LEVEL, RARE_CANDY, Player
 
 ON = {"Vanilla.Hms": 1}
 COAL, FOREST, COBBLE, FEN, RELIC, MINE, ICICLE, BEACON = range(8)
@@ -241,6 +242,133 @@ class Hms(unittest.TestCase):
         plain.run(40, "down")
         plain.run(60)
         self.assertGreaterEqual(plain.location()[2], 723)   # on land
+
+
+class Forget(unittest.TestCase):
+    """HM moves are forgotten like any other, wherever the game asks which one"""
+    MOVES = [enum("moves")["MOVE_" + m] for m in ("SURF", "CUT", "FLY", "STRENGTH")]
+    FRUSTRATION, ROCK_SMASH = enum("moves")["MOVE_FRUSTRATION"], enum("moves")["MOVE_ROCK_SMASH"]
+    OFF = {"Vanilla.Hms": 1, "Vanilla.ForgetHms": 0}
+    PLAIN = {"Vanilla.Hms": 0, "Vanilla.Items": 1, "Vanilla.ReusableTMs": 0}      # the original's way
+
+    def start(self, settings=ON):
+        me = Player(settings)
+        self.addCleanup(me.game.close)
+        me.start_again()
+        me.game.call("Options_SetTextSpeed", me.game.call("SaveData_GetOptions", me.save), 2)
+        for n, move in enumerate(self.MOVES):
+            me.game.call("Pokemon_ResetMoveSlot", me.mon(0), move, n)
+        return me
+
+    def forgets(self, me, slot=0, presses=60):
+        """In the bag, A until the first Pokemon forgot the move in this slot, and what it knows then"""
+        game, mon = me.game, me.mon(0)
+        for _ in range(presses):
+            if me.moves(mon) != self.MOVES:
+                break
+            choosing = self.choosing(game)
+            if choosing is not None and choosing != slot:
+                game.press("down", 3, 27)
+            else:
+                game.press("a", 3, 27)
+        return me.moves(mon)
+
+    def choosing(self, game):
+        """The line in the summary screen where a move is chosen, if that is there"""
+        process = game.u32(game.u32(game.field) + 4)
+        if not process or game.u32(process) != game.u32(game.sym("gPokemonSummaryScreenApp")):
+            return None
+        data = game.u32(process + 0x1C)
+        return game.u8(data + self.CURSOR) & 15 if data else None
+    CURSOR = 0x6A5
+
+    def tm(self, me, name):
+        item = enum("items")["ITEM_" + name]
+        me.game.call("Bag_TryAddItem", me.bag, item, 1, 11)
+        me.open_bag(3)
+        return item
+
+    def test_for_a_tm(self):
+        me = self.start(self.PLAIN | ON)
+        item = self.tm(me, "TM21")
+        self.assertEqual(self.forgets(me), [self.FRUSTRATION] + self.MOVES[1:])
+        me.leave_menus()
+        self.assertEqual(me.count(item), 0)                 # the TM is used up, as always
+
+    def test_for_an_hm(self):
+        me = self.start()
+        item = self.tm(me, "HM06")
+        self.assertEqual(self.forgets(me), [self.ROCK_SMASH] + self.MOVES[1:])
+        me.leave_menus()
+        self.assertEqual(me.count(item), 1)                 # and the HM isn't
+
+    def test_any_of_the_four(self):
+        for slot in (1, 3):
+            with self.subTest(slot):
+                me = self.start()
+                self.tm(me, "TM21")
+                want = self.MOVES[:]
+                want[slot] = self.FRUSTRATION
+                self.assertEqual(self.forgets(me, slot), want)
+
+    def level_up(self, me):
+        """The first Pokemon is one point from the level where it learns Razor Leaf"""
+        mon, level = me.mon(0), 13
+        me.set(mon, EXP, me.base_exp(mon, level) - 1)
+        for n, move in enumerate(self.MOVES):
+            me.game.call("Pokemon_ResetMoveSlot", mon, move, n)
+        self.assertEqual(me.get(mon, LEVEL), level - 1)
+
+    def test_at_a_new_level(self):
+        me = self.start(self.PLAIN | ON)
+        self.level_up(me)
+        me.game.call("Bag_TryRemoveItem", me.bag, enum("items")["ITEM_POTION"], 20, 11)
+        me.game.call("Bag_TryAddItem", me.bag, RARE_CANDY, 1, 11)
+        me.open_medicine()
+        self.assertEqual(self.forgets(me), [enum("moves")["MOVE_RAZOR_LEAF"]] + self.MOVES[1:])
+
+    def on_with_a(self, me, presses):
+        """Whether the battle ends"""
+        for _ in range(presses):
+            if me.game.walking():
+                return True
+            me.game.press("a", 3, 27)
+        return False
+
+    def battle(self, settings):
+        me = self.start(settings)
+        self.level_up(me)
+        me.game.start_battle(species=enum("species")["SPECIES_BIDOOF"], level=5)
+        me.game.run(120)
+        return me
+
+    def test_in_a_battle(self):
+        me = self.battle(ON)
+        self.assertTrue(self.on_with_a(me, 140))
+        self.assertEqual(me.get(me.mon(0), LEVEL), 13)
+        self.assertEqual(me.moves(me.mon(0)), [enum("moves")["MOVE_RAZOR_LEAF"]] + self.MOVES[1:])
+
+    # ---- off: the original's refusal ----
+    def off_in_a_battle(self, settings):
+        me = self.battle(settings)
+        self.assertFalse(self.on_with_a(me, 140))       # it keeps saying no
+        me.game.press("b", 3, 60)                       # back to the four moves
+        me.game.press("b", 3, 120)                      # none of them
+        self.assertTrue(self.on_with_a(me, 40))
+        self.assertEqual(me.get(me.mon(0), LEVEL), 13)
+        self.assertEqual(me.moves(me.mon(0)), self.MOVES)
+
+    def test_off_in_a_battle(self): self.off_in_a_battle(self.OFF)
+    def test_all_off_in_a_battle(self): self.off_in_a_battle(self.PLAIN)
+
+    def test_off(self):
+        for settings in (self.OFF, self.PLAIN):
+            with self.subTest(settings):
+                me = self.start(settings)
+                item = self.tm(me, "TM21")
+                self.assertEqual(self.forgets(me), self.MOVES)
+                self.assertEqual(self.choosing(me.game), 0)     # still asking for another one
+                self.assertEqual(me.count(item), 1)
 
 
 if __name__ == "__main__":

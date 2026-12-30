@@ -52,11 +52,24 @@ class Player:
 
     def __init__(self, settings, seed=1):
         self.game = ready_to_travel(seed, LinkedPlatinum(settings))
+        self.find()
+
+    def find(self):
         self.save = self.game.call("SaveData_Ptr")
         self.bag = self.game.call("SaveData_GetBag", self.save)
         self.trainer = self.game.call("SaveData_GetTrainerInfo", self.save)
         self.flags = self.game.call("SaveData_GetVarsFlags", self.save)
         self.party = self.game.call("SaveData_GetParty", self.save)
+
+    def start_again(self):
+        """Saves, and reads the game anew. ready_to_travel() begins with a savestate of the
+        original's code, which only gets the hooks, not what Feature::FileChanges does to code."""
+        self.game.save()
+        self.game.restart()
+        self.game.continue_game()
+        self.game.run(150)              # start_battle() can't come while the place's name is still shown
+        self.game.install_agent()
+        self.find()
 
     def mon(self, slot): return self.game.call("Party_GetPokemonBySlotIndex", self.party, slot)
     def get(self, mon, what): return self.game.call("Pokemon_GetValue", mon, what, 0)
