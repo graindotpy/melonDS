@@ -137,6 +137,7 @@ EmuInstance::EmuInstance(int inst) : deleting(false),
 
     localAPI = new LocalAPIServer(instanceID);
     localAPI->setPerfMonitor(&perf);
+    localAPI->setVanillaHost(vanilla.get());
     emuThread = new EmuThread(this);
 
     numWindows = 0;

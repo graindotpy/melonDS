@@ -86,10 +86,14 @@ struct TrackerView
     bool playing = false;       // a save is loaded. Nothing else counts until then
     FriendState other = FriendState::Nobody;
     bool otherDetails = true;   // false: their version doesn't send them, or they aren't here yet
+    std::string trainer;        // our name
+    melonDS::u32 trainerId = 0;     // the whole of it, with the secret half
+    melonDS::u32 friendId = 0;      // of the one this save is linked with, 0 if there is none
     // The party screen of both: ours in order, each next to its partner wherever that
     // is, and then those of theirs whose partner isn't in our party
     std::vector<TrackedPair> party;
     std::vector<TrackedPair> pairs;     // everything that can be linked, the living first
+    std::vector<TrackedPair> lost;      // gone without a Pokemon on either side, so not in pairs
 
     bool HasFriend() const { return other == FriendState::Away || other == FriendState::Waiting || other == FriendState::Linked; }
 };
@@ -106,9 +110,13 @@ struct TrackedPlayer
     std::vector<bool> failed, died, lost;
 };
 
-// Fills in party and pairs. other must be set. place gives a key's place in words
+// Fills in party, pairs and lost. other must be set. place gives a key's place in words
 void Arrange(TrackerView& view, const TrackedPlayer& mine, const TrackedPlayer& theirs,
     const std::function<std::string(int key)>& place);
+
+// What the local data server's /soul-link answers (LOCAL_API.md). It leaves out what
+// only the window shows
+std::string Json(const TrackerView& view);
 
 }
 

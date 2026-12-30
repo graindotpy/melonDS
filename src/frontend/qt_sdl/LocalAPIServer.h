@@ -37,6 +37,7 @@ namespace melonDS
 class NDS;
 }
 class PerfMonitor;
+class VanillaHost;
 
 // Read-only HTTP API on 127.0.0.1 so local tools (such as a run tracker in a
 // browser) can read emulated memory. The server lives on the GUI thread; memory
@@ -47,6 +48,7 @@ class PerfMonitor;
 //   GET /watch?ranges=ADDR:LEN[,...]     -> start recording those ranges every frame
 //   GET /changes?since=SEQ               -> JSON: each frame where the watched bytes changed
 //   GET /perf                            -> JSON: how well emulation kept up, second by second
+//   GET /soul-link                       -> JSON: the linked pairs, from the vanilla soul link rules
 //
 // ADDR is hex (0x optional) and must be in main RAM (0x02000000-0x02FFFFFF).
 // LEN is decimal, or hex with 0x. At most kMaxReadBytes are returned per request.
@@ -76,6 +78,9 @@ public:
     // Before start(). Read on the emu thread, where it's kept up to date.
     void setPerfMonitor(PerfMonitor* monitor) { perf = monitor; }
 
+    // The same
+    void setVanillaHost(VanillaHost* host) { vanilla = host; }
+
 signals:
     void jobsDone();
 
@@ -99,6 +104,7 @@ private:
         job_Watch,
         job_Changes,
         job_Perf,
+        job_SoulLink,
     };
 
     struct Job
@@ -142,6 +148,7 @@ private:
 
     int instanceID;
     PerfMonitor* perf = nullptr;
+    VanillaHost* vanilla = nullptr;
     QTcpServer server;
     QStringList origins;
     bool anyOrigin = false;

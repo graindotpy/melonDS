@@ -30,6 +30,7 @@
 #include "NDS.h"
 #include "PerfMonitor.h"
 #include "Platform.h"
+#include "VanillaHost.h"
 
 using namespace melonDS;
 
@@ -318,6 +319,10 @@ void LocalAPIServer::handleRequest(QTcpSocket* socket, const QByteArray& method,
     else if (path == "/perf")
     {
         job.kind = job_Perf;
+    }
+    else if (path == "/soul-link")
+    {
+        job.kind = job_SoulLink;
     }
     else if (path == "/changes")
     {
@@ -619,10 +624,20 @@ void LocalAPIServer::runJob(Job& job, NDS* nds, bool active, bool running)
         return;
     }
 
+    if (job.kind == job_SoulLink)
+    {
+        Vanilla::TrackerView view;
+        u32 seen = 0;       // never the number of one, so this always gets it
+        if (vanilla) vanilla->Tracked(seen, view);
+        job.contentType = "application/json";
+        job.body = QByteArray::fromStdString(Vanilla::Json(view));
+        return;
+    }
+
     if (job.kind == job_Status)
     {
         QJsonObject obj;
-        obj["api"] = 3;
+        obj["api"] = 4;
         obj["instance"] = instanceID;
         obj["active"] = active;
         obj["running"] = running;

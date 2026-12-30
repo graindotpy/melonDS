@@ -124,6 +124,9 @@ nothing in the game or the save is written for it.
   raise the `MessageVersion`: only one of the two has to update for the rules to go on.
 - It is as fresh as the rules' own look at the game: while a battle or a menu is open,
   it shows what was there before.
+- The local data server gives the pairs to other programs, as JSON (`Json` in
+  `Tracker.cpp`, `/soul-link` in `LOCAL_API.md`), along with the places that are lost
+  without a Pokemon on either side, which the window doesn't show.
 
 ## Following Pokemon
 

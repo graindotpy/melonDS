@@ -269,6 +269,7 @@ private:
     struct Details { std::vector<Detail> list; int next = 0; bool complete = false; };
     std::map<int, Details> details;     // by role, while the parts come in
     std::vector<Detail> ownDetails, detailsSent;
+    std::string trainerName;
     bool resendDetails = true;
     Relation relationNow = Relation::None;
     bool crowd = false;
@@ -385,6 +386,7 @@ bool Rules::Look(Context& c)
         memcpy(d.name, p.name.data(), std::min(p.name.size(), sizeof(d.name)));
         ownDetails.push_back(d);
     }
+    trainerName = TrainerName(c);
     known = true;
 
     const bool dead = any && !living;
@@ -866,6 +868,9 @@ void Rules::Track(Context& c)
     trackDue = false;
     TrackerView v;
     v.playing = true;
+    v.trainer = trainerName;
+    v.trainerId = own.trainer;
+    v.friendId = own.friend_;
 
     const auto here = !crowd && others.size() == 1 ? others.begin() : others.end();
     const Friend* them = nullptr;
