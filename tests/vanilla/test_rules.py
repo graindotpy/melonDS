@@ -9,14 +9,15 @@ from platinum import AGENT, BOX, Platinum, bl, enum, new_game
 RULES = {"Vanilla.Rules": 1}
 SAVE_AT, SAVE_SIZE = 0x4428, 88         # rules.h: RULES_SAVE_OFFSET
 DEAD = 0xD1ED
-ROUTE_201, ROUTE_202, ROUTE_203, ROUTE_207 = 16, 17, 18, 22
+ROUTE_201, ROUTE_202, ROUTE_203, ROUTE_207, ROUTE_209 = 16, 17, 18, 22, 24
 STARTER = (16, 24)                      # met there, and as a gift
 BIDOOF, STARLY, SHINX, TURTWIG, CHIMCHAR, MUNCHLAX, MAGIKARP = 399, 396, 403, 387, 390, 446, 129
-NINJASK, SHEDINJA, BIBAREL, SNORLAX, KRICKETOT, BURMY = 291, 292, 400, 143, 401, 412
+NINJASK, SHEDINJA, BIBAREL, SNORLAX, KRICKETOT, BURMY, SPIRITOMB = 291, 292, 400, 143, 401, 412, 442
 YOUNGSTER = 2                           # Tristan, with a Lv 5 Burmy
 CHERYL = 608
 LABELS = {ROUTE_202: ("MAP_HEADER_ROUTE_202", 170, 830), ROUTE_203: ("MAP_HEADER_ROUTE_203", 210, 750),
-          ROUTE_207: ("MAP_HEADER_ROUTE_207", 310, 710, 0)}     # in front of its honey tree
+          ROUTE_207: ("MAP_HEADER_ROUTE_207", 310, 710, 0),     # in front of its honey tree
+          ROUTE_209: ("MAP_HEADER_ROUTE_209", 566, 715, 0)}     # in front of the Hallowed Tower
 
 
 # ---- what is in the game's memory, read without any of the code under test ----
@@ -224,6 +225,22 @@ def at_the_honey_tree(game):
             game.run(900)
             return ready_to_choose(game)
     raise TimeoutError("nothing in the tree")
+
+
+def at_the_hallowed_tower(game):
+    """On Route 209, up to the first choice. Needs the option without the Underground"""
+    agent(game)
+    var = game.call("FieldSystem_GetVarPointer", game.field, enum("vars_flags")["VAR_HALLOWED_TOWER_STATE"])
+    game.write(var, struct.pack("<H", 1))       # the keystone is in it
+    game.warp(*LABELS[ROUTE_209])
+    game.run(60)
+    game.remove_agent()
+    for _ in range(12):
+        game.press("a", 3, 27)
+        if game.u32(game.u32(game.field) + 4):
+            game.run(900)
+            return ready_to_choose(game)
+    raise TimeoutError("nothing in the tower")
 
 
 def ready_to_choose(game):
@@ -458,6 +475,42 @@ class HoneyTrees(Rules):
         self.pair.run(300)
         self.assertEqual(Record(self.a).failed, {ROUTE_207})
         self.assertEqual(Record(self.b).lost, {ROUTE_207})
+
+
+class HallowedTower(Rules):
+    ON = dict(RULES, **{"Vanilla.Items": 1, "Vanilla.SpiritombAlone": 1})
+
+    def test_both_catch(self):
+        """It's the encounter of Route 209"""
+        self.link({"settings": self.ON}, {"settings": self.ON})
+        for game in (self.a, self.b):
+            at_the_hallowed_tower(game)
+            throw(game)
+            back_to_walking(game, (4, 4))
+            self.assertEqual((Record(game).used, Record(game).failed), ({ROUTE_209}, set()))
+            self.assertIsNotNone(find(game, SPIRITOMB))
+        self.pair.run(1500)
+        for game in (self.a, self.b):
+            self.said(game, "are linked now (Route 209)")
+
+    def test_route_209_already_used(self):
+        """So no ball for Spiritomb, and the friend's Pokemon from there is safe"""
+        self.link({"settings": self.ON}, {"settings": self.ON})
+        for game in (self.a, self.b):
+            agent(game)
+            game.warp(*LABELS[ROUTE_209])
+            catch(game)
+        self.pair.run(1500)
+        self.said(self.a, "are linked now (Route 209)")
+        at_the_hallowed_tower(self.a)
+        throw(self.a)
+        self.a.run(150)
+        for _ in range(4):
+            self.a.tap(*BACK, 4, 70)
+        run_away(self.a)
+        self.pair.run(600)
+        self.said(self.a, "no catching in Route 209 any more")
+        self.assertEqual([m.dead for m in party(self.a) + party(self.b)], [False] * 6)
 
 
 class Dupes(Rules):

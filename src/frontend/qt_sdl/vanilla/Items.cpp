@@ -18,10 +18,10 @@
 
 // Rare Candies that never run out, the level cap, evolutions without a trade,
 // reusable TMs, honey trees without the wait, Rotom at any time of day, a shop with
-// berries, and free prizes at the Game Corner. The game's half does all of it, see
-// guest/items.c, except for Rotom, the berries and the prizes, which only need changes
-// to the game's files. This one passes on the settings, says what the cap is, and
-// compares them with the other players'.
+// berries, free prizes at the Game Corner, and Spiritomb without the Underground. The
+// game's half does all of it, see guest/items.c, except for Rotom, the berries, the
+// prizes and Spiritomb, which only need changes to the game's files. This one
+// passes on the settings, says what the cap is, and compares them with the other players'.
 
 #include "Features.h"
 
@@ -43,18 +43,20 @@ const char* const kHoney = "Vanilla.InstantHoneyTrees";
 const char* const kRotom = "Vanilla.RotomAnyTime";
 const char* const kBerries = "Vanilla.BerryShop";
 const char* const kPrizes = "Vanilla.FreePrizes";
+const char* const kSpiritomb = "Vanilla.SpiritombAlone";
 
 // Parts without any code of ours in the game's memory, so they aren't in guest/items.h
 constexpr u32 kPartRotom = 6;
 constexpr u32 kPartBerries = 7;
 constexpr u32 kPartPrizes = 8;
+constexpr u32 kPartSpiritomb = 9;
 static_assert(kPartRotom > ITEMS_PART_HONEY, "a part of its own");
 
 class Items : public Feature
 {
 public:
     int Id() const override { return VP_ID_ITEMS; }
-    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees, Rotom, berries, prizes"; }
+    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees, Rotom, berries, prizes, Spiritomb"; }
     const char* Key() const override { return "Vanilla.Items"; }
     const u8* Code() const override { return VanillaBlobs::items; }
     u32 CodeSize() const override { return sizeof(VanillaBlobs::items); }
@@ -70,6 +72,7 @@ public:
             { kRotom, "Rotom at any time of day", {}, 1 },
             { kBerries, "Berries at the Jubilife Poke Mart", {}, 1 },
             { kPrizes, "Free Game Corner prizes", {}, 1 },
+            { kSpiritomb, "Spiritomb without the Underground", {}, 1 },
         };
     }
 
@@ -82,7 +85,8 @@ public:
             | (setting(kHoney) ? 1u << ITEMS_PART_HONEY : 0)
             | (setting(kRotom) ? 1u << kPartRotom : 0)
             | (setting(kBerries) ? 1u << kPartBerries : 0)
-            | (setting(kPrizes) ? 1u << kPartPrizes : 0);
+            | (setting(kPrizes) ? 1u << kPartPrizes : 0)
+            | (setting(kSpiritomb) ? 1u << kPartSpiritomb : 0);
     }
 
     // The television in the Old Chateau. Its script asks for the time of day, and is
@@ -101,6 +105,10 @@ public:
     // variable 0x8001. It shows that in the list, asks whether the player has as many
     // Coins, and takes them. All three now use variable 0x8009 instead, which the script
     // sets to 0 before it makes the list, and then never uses.
+    //
+    // The Hallowed Tower on Route 209. Once the Odd Keystone is in it, its script asks how
+    // many players one has met in the Underground, and Spiritomb comes if that is at least
+    // 32. Now it's at least 0. The count itself, in the save, stays the game's own.
     std::vector<FileChange> FileChanges() const override
     {
         const std::vector<u8> price = { 0x01, 0x80 }, nothing = { 0x09, 0x80 };
@@ -128,6 +136,7 @@ public:
             { "the script of the Prize Exchange, the price in the list", kPartPrizes, 0x3992E6D, price, nothing },
             { "the script of the Prize Exchange, whether there are enough Coins", kPartPrizes, 0x3992DBB, price, nothing },
             { "the script of the Prize Exchange, the Coins it takes", kPartPrizes, 0x3992DEC, price, nothing },
+            { "the script of the Hallowed Tower", kPartSpiritomb, 0x39B5A56, { 32, 0 }, { 0, 0 } },
         };
     }
 
@@ -163,9 +172,9 @@ public:
     // own badges. But a difference is most likely a mistake, so say it.
     void PeerJoined(Context& c, int) override
     {
-        const u8 mine[8] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
+        const u8 mine[9] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
             (u8)c.Setting(kTMs), (u8)c.Setting(kHoney), (u8)c.Setting(kRotom),
-            (u8)c.Setting(kBerries), (u8)c.Setting(kPrizes) };
+            (u8)c.Setting(kBerries), (u8)c.Setting(kPrizes), (u8)c.Setting(kSpiritomb) };
         c.Send(mine, sizeof(mine));
     }
 
@@ -192,6 +201,7 @@ public:
         onOff("Rotom at any time of day is", c.Setting(kRotom) != 0, len > 5 && data[5] != 0);
         onOff("Berries at the Jubilife Poke Mart are", c.Setting(kBerries) != 0, len > 6 && data[6] != 0);
         onOff("Free Game Corner prizes are", c.Setting(kPrizes) != 0, len > 7 && data[7] != 0);
+        onOff("Spiritomb without the Underground is", c.Setting(kSpiritomb) != 0, len > 8 && data[8] != 0);
 
         // It comes again after every reset or lost message: say it once
         std::string& told = toldAbout[role];

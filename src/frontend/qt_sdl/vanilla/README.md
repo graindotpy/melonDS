@@ -107,6 +107,18 @@ for what they always did. The slot machines, and buying Coins, are the original'
 Rotom, this only changes a script in the emulator's copy of the game. A savestate that was
 made inside the building keeps the old prices until the player goes out and in again.
 
+## Spiritomb
+
+An option of "items". Spiritomb comes to the Hallowed Tower on Route 209 as soon as the
+Odd Keystone is in it: press A once to put it in, and once more for the battle. The
+original wants 32 meetings with other players in the Underground first. The rest is the
+original's: the keystone is needed, level 25, and it's used up by the battle. It works in
+a save where the keystone was already in the tower. Like Rotom it is one number in a
+script (`Feature::FileChanges`), so savestates from before it still fit, and players with
+a version from before it can still be linked. The count of meetings isn't touched.
+
+By the soul link rules Spiritomb is an encounter of Route 209, like any other there.
+
 ## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to

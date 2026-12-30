@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tests for the "items" feature in the real game: Rare Candies that never run
 out, the level cap, evolutions without a trade, reusable TMs, honey trees
-without the wait, Rotom at any time of day, the shop with berries, and free prizes
-at the Game Corner. See README.md.
+without the wait, Rotom at any time of day, the shop with berries, free prizes at
+the Game Corner, and Spiritomb without the Underground. See README.md.
 
     cd tests/vanilla && python3 -m unittest -v test_items
 """
@@ -41,10 +41,10 @@ HELD = [("POLIWHIRL", "KINGS_ROCK", "POLITOED"), ("ONIX", "METAL_COAT", "STEELIX
 BY_LEVEL, BY_TRADE, BY_ITEM = 0, 1, 3
 
 
-def items(candies=0, cap=OFF, trades=0, tms=0, honey=0, rotom=0, berries=0, prizes=0):
+def items(candies=0, cap=OFF, trades=0, tms=0, honey=0, rotom=0, berries=0, prizes=0, spiritomb=0):
     return {"Vanilla.Items": 1, "Vanilla.InfiniteCandies": candies, "Vanilla.LevelCap": cap,
             "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms, "Vanilla.InstantHoneyTrees": honey, "Vanilla.RotomAnyTime": rotom,
-            "Vanilla.BerryShop": berries, "Vanilla.FreePrizes": prizes}
+            "Vanilla.BerryShop": berries, "Vanilla.FreePrizes": prizes, "Vanilla.SpiritombAlone": spiritomb}
 
 
 class Player:
@@ -633,6 +633,104 @@ class Prizes(unittest.TestCase):
                           ["Free Game Corner prizes are only on for the other player"]])
 
 
+class Spiritomb(unittest.TestCase):
+    """The Hallowed Tower on Route 209"""
+    TOWER, MET = (enum("vars_flags")["VAR_" + x] for x in ("HALLOWED_TOWER_STATE", "SPIRITOMB_COUNTER"))
+
+    def at_the_tower(self, on, keystones=0, inside=0, met=0):
+        self.me = me = Player(items(honey=1, spiritomb=on))
+        self.game = game = me.game
+        game.quiet()
+        if keystones:
+            game.give_item("ITEM_ODD_KEYSTONE", keystones)
+        me.reach("var", self.TOWER, inside)
+        me.reach("var", self.MET, met)
+        game.warp("MAP_HEADER_ROUTE_209", 566, 715, 0)
+        game.run(120)
+
+    def var(self, var):
+        return struct.unpack("<H", self.game.read(self.game.call("VarsFlags_GetVarAddress", self.me.flags, var), 2))[0]
+
+    def keystones(self): return self.me.count(enum("items")["ITEM_ODD_KEYSTONE"])
+
+    def talk(self):
+        """Presses A at the tower until that ends, and tells whether it's in a battle"""
+        g = self.game
+        g.press("a", 3, 27)
+        self.assertFalse(g.walking(), "it says something")
+        for _ in range(30):
+            if g.u32(g.u32(g.field) + 4):
+                return True
+            if g.walking():
+                return False
+            g.press("a", 3, 27)
+        raise TimeoutError("still talking")
+
+    def test_keystone_then_battle(self):
+        for on in (1, 0):
+            with self.subTest(on=on):
+                self.at_the_tower(on, keystones=1)
+                self.assertFalse(self.talk())
+                self.assertEqual((self.var(self.TOWER), self.keystones()), (1, 0))
+                self.assertEqual(self.talk(), bool(on))
+                self.assertEqual(self.var(self.MET), 0)
+
+    def test_without_a_keystone(self):
+        self.at_the_tower(1)
+        self.assertFalse(self.talk())
+        self.assertEqual(self.var(self.TOWER), 0)
+        self.assertFalse(self.talk())
+
+    def test_a_keystone_from_before(self):
+        """Already in the tower, with any number of meetings"""
+        for met in (0, 7, 8, 31, 32):
+            for on in (1, 0):
+                with self.subTest(met=met, on=on):
+                    self.at_the_tower(on, inside=1, met=met)
+                    self.assertEqual(self.talk(), bool(on or met >= 32))
+
+    def test_used_up_by_the_battle(self):
+        self.at_the_tower(1, inside=1, met=5)
+        self.assertTrue(self.talk())
+        self.game.run(1100)
+        for _ in range(4):
+            self.game.press("b", 4, 40)
+        for _ in range(20):
+            if self.game.walking():
+                break
+            self.game.tap(128, 178, 4, 60)      # Run
+        self.assertTrue(self.game.walking())
+        self.game.run(60)
+        self.assertEqual((self.var(self.TOWER), self.var(self.MET)), (0, 0))
+        self.assertFalse(self.talk())
+
+    def test_the_same_as_after_32_meetings(self):
+        """There the option changes nothing at all"""
+        found = []
+        for on in (1, 0):
+            self.at_the_tower(on, inside=1, met=32)
+            self.assertTrue(self.talk())
+            self.game.run(900)
+            found.append((self.game.rng(), self.game.save_body()))
+        self.assertEqual(*found)
+
+    def test_switched_off_again(self):
+        self.at_the_tower(1, inside=1)
+        self.game.save()
+        for on in (0, 1):
+            self.game.restart(settings=items(honey=1, spiritomb=on))
+            self.game.continue_game()
+            self.assertEqual(self.talk(), bool(on))
+
+    def test_a_different_setting_is_said(self):
+        pair = Pair(*(ready_to_travel(n, LinkedPlatinum(items(honey=1, spiritomb=n == 1))) for n in (1, 2)))
+        pair.connect()
+        pair.run(300)
+        self.assertEqual([[x for x in pair.shown(who) if "other player" in x] for who in "ab"],
+                         [["Spiritomb without the Underground is off for the other player"],
+                          ["Spiritomb without the Underground is only on for the other player"]])
+
+
 class Vanilla(unittest.TestCase):
     """The rest of the game stays as it is"""
 
@@ -645,12 +743,12 @@ class Vanilla(unittest.TestCase):
         lines = {}
         for name, settings in (("candies", items(candies=1)), ("cap", items(cap=GYMS)), ("trades", items(trades=1)),
                                ("tms", items(tms=1)), ("honey", items(honey=1)), ("rotom", items(rotom=1)),
-                               ("prizes", items(prizes=1))):
+                               ("prizes", items(prizes=1)), ("spiritomb", items(spiritomb=1))):
             game = LinkedPlatinum(settings)
             lines[name] = [x for x in game.changes().splitlines() if "feature 3 changes" in x]
             game.close()
         self.assertEqual({k: len(v) for k, v in lines.items()}, {"candies": 3, "cap": 6, "trades": 2, "tms": 2, "honey": 2, "rotom": 1,
-                                                                  "prizes": 3})
+                                                                  "prizes": 3, "spiritomb": 1})
 
     def test_savestates_fit_the_same_options(self):
         choices = [items(1, OFF, 1, 1), items(1, GYMS, 1, 1), items(candies=1), items(tms=1), items(honey=1), items()]
