@@ -1198,6 +1198,9 @@ void MainWindow::onFocusOut()
 
 void MainWindow::onAppStateChanged(Qt::ApplicationState state)
 {
+    // closing the last window makes the program inactive on Windows, and then both of these are gone
+    if (!emuInstance) return;
+
     if (state == Qt::ApplicationInactive)
     {
         emuInstance->keyReleaseAll();
