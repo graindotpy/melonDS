@@ -410,6 +410,161 @@ class Happiness(unittest.TestCase):
                                        FRIENDSHIP, 0), 255)
 
 
+class Rotom(unittest.TestCase):
+    """Its forms, as the appliances in Rotom's room change them"""
+    ENTRY = "Change Rotom's form"
+    THUNDER_SHOCK, ASTONISH, TRICK, CONFUSE_RAY = 84, 310, 271, 109
+    OVERHEAT, HYDRO_PUMP, BLIZZARD, AIR_SLASH, LEAF_STORM = 315, 56, 59, 403, 437
+    FORMS = (("Heat", OVERHEAT), ("Wash", HYDRO_PUMP), ("Frost", BLIZZARD), ("Fan", AIR_SLASH), ("Mow", LEAF_STORM))
+    FULL = (THUNDER_SHOCK, ASTONISH, TRICK, CONFUSE_RAY)
+
+    def rotom(self, me, *moves, **values):
+        at = GUEST + 0xA00
+        me.game.write(at, me.make("ROTOM", 20, **values))
+        for n in range(4):
+            me.set(at, MOVE + n, moves[n] if n < len(moves) else 0)
+            me.set(at, MOVE_PP + n, 5 if n < len(moves) else 0)
+        return me.game.read(at, MON)
+
+    def appliance(self, me, mon, form, slot=0):
+        """What the game itself makes of it"""
+        me.game.write(GUEST + 0xA00, mon)
+        me.game.call("Pokemon_SetRotomForm", GUEST + 0xA00, form, slot)
+        return me.game.read(GUEST + 0xA00, MON)
+
+    def moves(self, me, slot=0): return [me.get(me.mon(slot), MOVE + n) for n in range(4)]
+    def bytes(self, me): return [me.game.read(me.mon(n), MON) for n in range(me.count())]
+
+    def test_only_with_a_rotom(self):
+        me = Player()
+        egg, dead = self.rotom(me, 84, IS_EGG=1), self.rotom(me, 84, HP=0, RULES_MARK=DEAD)
+        for party, want in (([me.make("STARLY", 5)], 0), ([egg, dead], 0), ([egg, dead, self.rotom(me, 84)], 1)):
+            me.set_party(me.make("TURTWIG", 5), *party)
+            me.open()
+            self.assertEqual(me.choices().count(self.ENTRY), want)
+            me.close()
+
+    def test_every_form(self):
+        """With the only one in the party there's no need to say which"""
+        me = Player()
+        want = self.rotom(me, self.THUNDER_SHOCK, self.ASTONISH)
+        me.set_party(me.make("TURTWIG", 5), want)
+        me.open()
+        names = ["Normal"] + [name for name, _ in self.FORMS]
+        now = 0
+        for form in (1, 2, 3, 4, 5, 0, 5, 1, 0):
+            me.pick("Change")
+            me.wait_list()
+            self.assertEqual(me.choices(), [n + " Rotom" for i, n in enumerate(names) if i != now] + ["Cancel"])
+            me.pick(names[form])
+            said = me.through()
+            self.assertIn(names[form] + " Rotom", said)
+            want = self.appliance(me, want, form)
+            self.assertEqual(self.bytes(me)[1], want)
+            self.assertEqual(self.moves(me, 1), [84, 310, self.FORMS[form - 1][1] if form else 0, 0])
+            now = form
+        dex = me.game.call("SaveData_GetPokedex", me.save)
+        self.assertEqual(me.game.call("Pokedex_NumFormsSeen", dex, enum("species")["SPECIES_ROTOM"]), 6)
+        me.close()
+
+        # The game without features reads it from the save
+        me.open()
+        me.pick("Change")
+        me.pick("Wash")
+        me.through()
+        me.close()
+        me.game.save()
+        original = Platinum(me.game.save_chip())
+        original.continue_game()
+        original.install_agent()
+        party = original.call("SaveData_GetParty", original.call("SaveData_Ptr"))
+        self.assertEqual(original.read(original.call("Party_GetPokemonBySlotIndex", party, 1), MON), self.bytes(me)[1])
+
+    def test_cancel(self):
+        me = Player()
+        me.set_party(self.rotom(me, 84))
+        before = self.bytes(me)
+        me.open()
+        entries = me.choices()
+        me.pick("Change")
+        me.pick("Cancel")
+        me.wait_list()
+        self.assertEqual((me.choices(), self.bytes(me)), (entries, before))
+
+    def test_only_its_own_move(self):
+        """Back to normal it can't be left without a move"""
+        me = Player()
+        me.set_party(self.rotom(me, self.OVERHEAT, FORM=1))
+        me.open()
+        me.pick("Change")
+        me.pick("Normal")
+        me.through()
+        self.assertEqual(self.moves(me), [self.THUNDER_SHOCK, 0, 0, 0])
+
+    def forget(self, me, down):
+        """In the game's screen for it, the move that is this far down, or none"""
+        me.wait_screen()
+        for _ in range(down or 0):
+            me.game.press("down", 3, 12)
+        me.game.press("b" if down is None else "a", 3, 12)
+
+    def test_four_moves(self):
+        me = Player()
+        start = self.rotom(me, *self.FULL)
+        me.set_party(start)
+        me.open()
+
+        def wash():
+            me.pick("Change")
+            me.pick("Wash")
+        wash()
+        said = me.answer(False)
+        self.assertIn("Hydro Pump", said)
+        self.assertIn("stays as it is", me.through())
+        for down, sure in ((None, None), (4, None), (2, False)):
+            wash()
+            me.answer(True)
+            self.forget(me, down)
+            if sure is not None:
+                self.assertIn("Trick", me.answer(sure))
+            self.assertIn("stays as it is", me.through())
+        self.assertEqual(self.bytes(me), [start])
+        wash()
+        me.answer(True)
+        self.forget(me, 2)
+        me.answer(True)
+        self.assertIn("Hydro Pump", me.through())
+        self.assertEqual(self.bytes(me), [self.appliance(me, start, 2, 2)])
+        self.assertEqual(self.moves(me), [84, 310, self.HYDRO_PUMP, 109])
+        me.pick("Change")                       # from now on one takes the other's place
+        me.pick("Mow")
+        me.through()
+        self.assertEqual(self.moves(me), [84, 310, self.LEAF_STORM, 109])
+
+    def test_several(self):
+        me = Player()
+        me.set_party(self.rotom(me, 84), me.make("STARLY", 5), self.rotom(me, 84, 310),
+                     self.rotom(me, 84, HP=0, RULES_MARK=DEAD), self.rotom(me, 84, IS_EGG=1))
+        before = self.bytes(me)
+        me.open()
+        for slot in (1, 3, 4):
+            me.pick("Change")
+            me.pick_mon(slot)
+            self.assertIn("can't change", me.through())
+        me.pick("Change")
+        me.wait_screen()
+        me.game.press("b", 3, 12)               # nobody
+        me.wait_list()
+        self.assertEqual(self.bytes(me), before)
+        me.pick("Change")
+        me.pick_mon(2)
+        me.wait_list()
+        me.pick("Fan")
+        me.through()
+        before[2] = self.appliance(me, before[2], 4)
+        self.assertEqual(self.bytes(me), before)
+
+
 class PC(unittest.TestCase):
     def test_all_four(self):
         me = Player()

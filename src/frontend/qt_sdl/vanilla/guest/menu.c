@@ -1,6 +1,6 @@
 // The quick menu: Select opens it while walking around. It has an endless
-// Repel, healing, the PC, status conditions, happiness, raising everyone to the level cap,
-// earlier moves and skipped evolutions.
+// Repel, healing, the PC, status conditions, happiness, Rotom's forms, raising everyone
+// to the level cap, earlier moves and skipped evolutions.
 //
 // It is one of the game's own field tasks, like the X menu. So it can't open in a
 // battle, a conversation or a scene, and nothing else goes on while it is open.
@@ -49,7 +49,7 @@ enum
     LAYER = 3, FRAME_TILE = 1024 - 30 - 9, FRAME_PALETTE = 11, TEXT_PALETTE = 12, MESSAGE_TILE = 567,
     FONT_MESSAGE = 1, NOTHING_CHOSEN = -1, CANCEL = -2,
     PARTY = 6, NO_SLOT = 7, BOXES = 18, BOX_SIZE = 30, MOVES = 4, MAX_LEVEL = 100, MAX_HAPPINESS = 255, MAX_EVOLUTIONS = 7,
-    MOVES_END = 0xFFFF, MAX_OLD_MOVES = 80, SPECIES_COUNT = 493, SPECIES_SHAYMIN = 492,
+    MOVES_END = 0xFFFF, MAX_OLD_MOVES = 80, SPECIES_COUNT = 493, SPECIES_SHAYMIN = 492, SPECIES_ROTOM = 479, ROTOM_FORMS = 6,
 
     MON_SPECIES = 5, MON_EXP = 8, MON_HAPPINESS = 9, MON_ABILITY = 10, MON_MOVE1 = 54, MON_MOVE1_PP = 58, MON_MOVE1_PP_UPS = 62,
     MON_IS_EGG = 76, MON_FORM = 112, MON_RULES_MARK = 114, MON_NICKNAME = 117, MON_STATUS = 160, MON_LEVEL = 161,
@@ -112,6 +112,7 @@ enum
 #define String_CopyChars            ((void (*)(String*, const uint16_t*))VP_FN(0x02023D28))
 #define String_GetData              ((const uint16_t* (*)(const String*))VP_FN(0x02023E2C))
 #define MessageUtil_SpeciesName     ((String* (*)(uint32_t, uint32_t))VP_FN(0x0200B32C))
+#define MessageUtil_MoveName        ((String* (*)(uint32_t, uint32_t))VP_FN(0x0200B2EC))
 #define Menu_New                    ((void* (*)(const MenuTemplate*, uint8_t, uint8_t, uint8_t, uint8_t, uint32_t))VP_FN(0x02001AF4))
 #define Menu_Free                   ((void (*)(void*, uint8_t*))VP_FN(0x02001BC4))
 #define Menu_ProcessInputWithSound  ((int (*)(void*, uint16_t))VP_FN(0x02001C94))
@@ -138,6 +139,9 @@ enum
 #define PartyMenu_GetSelectedSlot   ((int (*)(void*))VP_FN(0x0203D408))
 #define FieldSystem_OpenMoveReminderMenu ((void (*)(Field*, MoveReminder*))VP_FN(0x0203E284))
 #define PokemonSummaryScreen_ShowContestData ((int (*)(void*))VP_FN(0x0208C324))
+#define FieldSystem_OpenSummaryScreenTeachMove ((void* (*)(int, Field*, uint16_t, uint16_t))VP_FN(0x0203E63C))
+#define PokemonSummary_GetSelectedMoveSlot ((int (*)(void*))VP_FN(0x0203D750))
+#define Pokedex_Capture             ((void (*)(void*, Mon*))VP_FN(0x0202736C))
 #define Party_GetCurrentCount       ((int (*)(void*))VP_FN(0x0207A0F8))
 #define Party_GetPokemonBySlotIndex ((Mon* (*)(void*, int))VP_FN(0x0207A0FC))
 #define PCBoxes_GetBoxMonAt         ((BoxMon* (*)(void*, uint32_t, uint32_t))VP_FN(0x02079C9C))
@@ -147,6 +151,7 @@ enum
 #define BoxPokemon_SetValue         ((void (*)(BoxMon*, int, const void*))VP_FN(0x02074C60))
 #define Pokemon_FromBoxPokemon      ((void (*)(BoxMon*, Mon*))VP_FN(0x020774C8))
 #define Pokemon_CalcLevelAndStats   ((void (*)(Mon*))VP_FN(0x0207418C))
+#define Pokemon_SetRotomForm        ((int (*)(Mon*, int, int))VP_FN(0x02077C20))
 #define Pokemon_GetSpeciesBaseExpAt ((uint32_t (*)(int, int))VP_FN(0x02075AD0))
 #define Pokemon_GetEvolutionTargetSpecies ((uint16_t (*)(void*, Mon*, uint8_t, uint16_t, int*))VP_FN(0x02076B94))
 #define Pokemon_GetBaseSpeciesFromPersonalData ((uint16_t (*)(uint16_t))VP_FN(0x02076F84))
@@ -220,6 +225,13 @@ static void putName(Mon* mon)
 static void putSpecies(int species)
 {
     String* name = MessageUtil_SpeciesName(species, HEAP_FIELD);
+    putChars(String_GetData(name));
+    String_Free(name);
+}
+
+static void putMove(int move)
+{
+    String* name = MessageUtil_MoveName(move, HEAP_FIELD);
     putChars(String_GetData(name));
     String_Free(name);
 }
@@ -533,6 +545,110 @@ static int maxHappiness(void)
     }
     WAIT(say());
 done:
+    END_STEPS;
+}
+
+// ---- Rotom's forms ---------------------------------------------------------------
+// As the appliances in Rotom's room do it: each form brings a move, which takes the
+// place of the last form's and goes when Rotom is normal again.
+static const char* const rotomForms[ROTOM_FORMS] = { "Normal Rotom", "Heat Rotom", "Wash Rotom", "Frost Rotom", "Fan Rotom", "Mow Rotom" };
+static const uint16_t rotomMoves[ROTOM_FORMS] = { 0, 315, 56, 59, 403, 437 };
+
+static int isRotom(Mon* mon) { return get(mon, MON_SPECIES) == SPECIES_ROTOM && mayChange(mon); }
+
+// How many can change, and the first of them in `slot`
+static int findRotoms(void)
+{
+    int i, count = 0;
+    for (i = Party_GetCurrentCount(party()) - 1; i >= 0; i--)
+        if (isRotom(Party_GetPokemonBySlotIndex(party(), i))) slot = i, count++;
+    return count;
+}
+
+// Whether it knows four moves and none of them is a form's, so that one has to go
+static int mustForget(Mon* mon)
+{
+    int i, j;
+    for (i = 0; i < MOVES; i++)
+    {
+        const uint32_t move = get(mon, MON_MOVE1 + i);
+        for (j = 0; j < ROTOM_FORMS; j++) if (move == rotomMoves[j]) return 0;
+    }
+    return 1;
+}
+
+static int changeRotom(void)
+{
+    static uint8_t cursor;
+    static int form, forgotten;
+    static void* screen;
+    int i;
+    STEPS;
+    if (findRotoms() > 1)
+    {
+        WAIT(pickMon());
+        WAIT(backToMap());
+        if (slot < 0) goto done;
+        if (!isRotom(picked()))
+        {
+            begin("That one can't change its form.");
+            WAIT(say());
+            goto done;
+        }
+    }
+    beginList(ROTOM_FORMS + 1);
+    for (i = 0; i < ROTOM_FORMS; i++) if (i != (int)get(picked(), MON_FORM)) add(rotomForms[i], i);
+    add("Cancel", CANCEL);
+    WAIT(chooseFrom(14, &cursor));
+    form = list.chosen;
+    if (form == CANCEL) goto done;
+
+    forgotten = 0;
+    if (form && mustForget(picked()))
+    {
+        begin("");
+        putName(picked());
+        put(" knows four moves.\nForget one for ");
+        putMove(rotomMoves[form]);
+        put("?");
+        WAIT(ask());
+        if (!yes) goto unchanged;
+        WAIT(leaveMap());
+        screen = FieldSystem_OpenSummaryScreenTeachMove(0, field, slot, rotomMoves[form]);
+        NEXT_FRAME;
+        WAIT(!FieldSystem_IsRunningApplication(field));
+        forgotten = PokemonSummary_GetSelectedMoveSlot(screen);
+        Heap_Free(screen);
+        WAIT(backToMap());
+        if (forgotten >= MOVES) goto unchanged;
+        begin("");
+        putMove(get(picked(), MON_MOVE1 + forgotten));
+        put(" will be forgotten.\nIs that OK?");
+        WAIT(ask());
+        if (!yes) goto unchanged;
+    }
+    Pokemon_SetRotomForm(picked(), form, forgotten);
+    Pokedex_Capture(SaveData_GetPokedex(field->save), picked());    // it notes the form
+    Sound_PlayEffect(SOUND_HEAL);
+    begin("");
+    putName(picked());
+    put(" is now a\n");
+    put(rotomForms[form]);
+    if (form)
+    {
+        put(" and knows ");
+        putMove(rotomMoves[form]);
+    }
+    put(".");
+    WAIT(say());
+    goto done;
+unchanged:
+    begin("");
+    putName(picked());
+    put(" stays as it is.");
+    WAIT(say());
+done:
+    cursor = 0;
     END_STEPS;
 }
 
@@ -879,7 +995,7 @@ done:
 }
 
 // ---- the menu itself -------------------------------------------------------------
-enum { REPEL, HEAL, PC, STATUS, HAPPINESS, LEVEL, RELEARN, EVOLVE, REOPEN };
+enum { REPEL, HEAL, PC, STATUS, HAPPINESS, ROTOM, LEVEL, RELEARN, EVOLVE, REOPEN };
 
 // Places with a party of their own, or where the game notes which of the party does what
 static int isBlockedHere(void)
@@ -904,12 +1020,13 @@ static int runMenu(void)
     }
     for (;;)
     {
-        beginList(10);
+        beginList(11);
         add(box.repel ? "Infinite Repel: on" : "Infinite Repel: off", REPEL);
         add("Heal the party", HEAL);
         add("PC", PC);
         add("Give a status", STATUS);
         add("Max happiness", HAPPINESS);
+        if (findRotoms()) add("Change Rotom's form", ROTOM);
         cap = levelCap();
         begin("Level all to ");
         if (cap < MAX_LEVEL) putNumber(cap);
@@ -930,6 +1047,7 @@ static int runMenu(void)
         else if (list.chosen == PC) WAIT(usePC());
         else if (list.chosen == STATUS) WAIT(giveStatus());
         else if (list.chosen == HAPPINESS) WAIT(maxHappiness());
+        else if (list.chosen == ROTOM) WAIT(changeRotom());
         else if (list.chosen == LEVEL) WAIT(levelAll());
         else if (list.chosen == RELEARN) WAIT(relearnMove());
         else if (list.chosen == EVOLVE) WAIT(pickAndEvolve());
