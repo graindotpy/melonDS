@@ -57,6 +57,11 @@ player should know:
   Pokemon can't move in battle.
 - **Max happiness** sets one Pokemon of the party to 255, the most there is. Those
   that evolve by happiness can then do so with **Evolve**, or at their next level.
+- **Change Rotom's form** is there while a Rotom that can change is in the party. It does what
+  the appliances in Rotom's room do, with the game's own function, but needs neither the
+  room nor the Secret Key: the form's move takes the place of the last form's, and goes
+  when Rotom is normal again. One that knows four other moves has to forget one of
+  them, or stays as it is. Two of the same form are fine here.
 - **Level all** raises party and boxes to the cap of the "items" feature, and never
   lowers anyone. Without a cap it does nothing. It then offers the evolutions the
   party skipped. For those in the boxes there is **Evolve**, once they are out.
@@ -66,7 +71,7 @@ player should know:
 - **Reopen this route** is there once the soul link rules have started in the save, see
   [RULES.md](RULES.md). The menu only passes the wish on: `rules` does the work.
 - Eggs, and Pokemon that are dead by the soul link rules, are never healed, given a
-  status, made happy, raised or evolved.
+  status, made happy, raised, evolved or given another form.
 - It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also
   in the Distortion World and the Safari Zone.
 
