@@ -17,9 +17,10 @@
 */
 
 // Rare Candies that never run out, the level cap, evolutions without a trade,
-// reusable TMs, honey trees without the wait, and Rotom at any time of day. The
-// game's half does all of it, see guest/items.c, except for Rotom. This one passes
-// on the settings, says what the cap is, and compares them with the other players'.
+// reusable TMs, honey trees without the wait, Rotom at any time of day, and Spiritomb
+// without the Underground. The game's half does all of it, see guest/items.c, except
+// for Rotom and Spiritomb. This one passes on the settings, says what the cap is, and
+// compares them with the other players'.
 
 #include "Features.h"
 
@@ -39,16 +40,18 @@ const char* const kTrades = "Vanilla.TradeEvolutions";
 const char* const kTMs = "Vanilla.ReusableTMs";
 const char* const kHoney = "Vanilla.InstantHoneyTrees";
 const char* const kRotom = "Vanilla.RotomAnyTime";
+const char* const kSpiritomb = "Vanilla.SpiritombAlone";
 
-// A part without any code in the game, so it isn't in guest/items.h
+// Parts without any code in the game, so they aren't in guest/items.h. 7 and 8 are taken.
 constexpr u32 kPartRotom = 6;
+constexpr u32 kPartSpiritomb = 9;
 static_assert(kPartRotom > ITEMS_PART_HONEY, "a part of its own");
 
 class Items : public Feature
 {
 public:
     int Id() const override { return VP_ID_ITEMS; }
-    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees, Rotom"; }
+    const char* Label() const override { return "Candies, level cap, evolutions, TMs, honey trees, Rotom, Spiritomb"; }
     const char* Key() const override { return "Vanilla.Items"; }
     const u8* Code() const override { return VanillaBlobs::items; }
     u32 CodeSize() const override { return sizeof(VanillaBlobs::items); }
@@ -62,6 +65,7 @@ public:
             { kTMs, "Reusable TMs", {}, 1 },
             { kHoney, "Honey trees without the wait", {}, 1 },
             { kRotom, "Rotom at any time of day", {}, 1 },
+            { kSpiritomb, "Spiritomb without the Underground", {}, 1 },
         };
     }
 
@@ -72,15 +76,23 @@ public:
             | (setting(kTrades) ? 1u << ITEMS_PART_TRADE : 0)
             | (setting(kTMs) ? 1u << ITEMS_PART_TM : 0)
             | (setting(kHoney) ? 1u << ITEMS_PART_HONEY : 0)
-            | (setting(kRotom) ? 1u << kPartRotom : 0);
+            | (setting(kRotom) ? 1u << kPartRotom : 0)
+            | (setting(kSpiritomb) ? 1u << kPartSpiritomb : 0);
     }
 
     // The television in the Old Chateau. Its script asks for the time of day, and is
     // done if that is less than 3, the night. Nothing is less than 0. All else stays:
     // one try a day, until Rotom is caught.
+    //
+    // The Hallowed Tower on Route 209. Once the Odd Keystone is in it, its script asks how
+    // many players one has met in the Underground, and Spiritomb comes if that is at least
+    // 32. Now it's at least 0. The count itself, in the save, stays the game's own.
     std::vector<FileChange> FileChanges() const override
     {
-        return { { "the script of the Old Chateau's television", kPartRotom, 0x39A0EBE, { 3, 0 }, { 0, 0 } } };
+        return {
+            { "the script of the Old Chateau's television", kPartRotom, 0x39A0EBE, { 3, 0 }, { 0, 0 } },
+            { "the script of the Hallowed Tower", kPartSpiritomb, 0x39B5A56, { 32, 0 }, { 0, 0 } },
+        };
     }
 
     u32 MessageVersion() const override { return 2; }
@@ -115,8 +127,10 @@ public:
     // own badges. But a difference is most likely a mistake, so say it.
     void PeerJoined(Context& c, int) override
     {
-        const u8 mine[6] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
-            (u8)c.Setting(kTMs), (u8)c.Setting(kHoney), (u8)c.Setting(kRotom) };
+        // Bytes 6 and 7 are for the berry shop and the Game Corner, which aren't in this version
+        const u8 mine[9] = { (u8)c.Setting(kCandies), (u8)CapMode(c.Setting(kLevelCap)), (u8)c.Setting(kTrades),
+            (u8)c.Setting(kTMs), (u8)c.Setting(kHoney), (u8)c.Setting(kRotom),
+            0, 0, (u8)c.Setting(kSpiritomb) };
         c.Send(mine, sizeof(mine));
     }
 
@@ -141,6 +155,7 @@ public:
         onOff("Honey trees without the wait are", c.Setting(kHoney) != 0, data[4] != 0);
         // A version from before this one doesn't send it, and there Rotom only comes at night
         onOff("Rotom at any time of day is", c.Setting(kRotom) != 0, len > 5 && data[5] != 0);
+        onOff("Spiritomb without the Underground is", c.Setting(kSpiritomb) != 0, len > 8 && data[8] != 0);
 
         // It comes again after every reset or lost message: say it once
         std::string& told = toldAbout[role];
