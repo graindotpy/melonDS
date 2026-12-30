@@ -74,6 +74,14 @@ class Player:
         self.boxes = self.game.call("SaveData_GetPCBoxes", self.save)
         self.flags = self.game.call("SaveData_GetVarsFlags", self.save)
 
+    def start_again(self):
+        """Saves, and reads the game anew: see the one in test_items.py"""
+        self.game.save()
+        self.game.restart()
+        self.game.continue_game()
+        self.game.install_agent()
+        self.find()
+
     def x(self): return self.game.call("PlayerAvatar_GetXPos", self.game.u32(self.game.field + 60))
 
     # ---- Pokemon ----
@@ -417,6 +425,7 @@ class Rotom(unittest.TestCase):
     OVERHEAT, HYDRO_PUMP, BLIZZARD, AIR_SLASH, LEAF_STORM = 315, 56, 59, 403, 437
     FORMS = (("Heat", OVERHEAT), ("Wash", HYDRO_PUMP), ("Frost", BLIZZARD), ("Fan", AIR_SLASH), ("Mow", LEAF_STORM))
     FULL = (THUNDER_SHOCK, ASTONISH, TRICK, CONFUSE_RAY)
+    CUT = 15
 
     def rotom(self, me, *moves, **values):
         at = GUEST + 0xA00
@@ -540,6 +549,22 @@ class Rotom(unittest.TestCase):
         me.pick("Mow")
         me.through()
         self.assertEqual(self.moves(me), [84, 310, self.LEAF_STORM, 109])
+
+    def test_an_hm_move_can_go(self):
+        """An option of "hms" does it"""
+        me = Player({"Vanilla.Hms": 1})
+        me.start_again()
+        start = self.rotom(me, *self.FULL)
+        me.set_party(start)
+        me.game.call("Pokemon_ResetMoveSlot", me.mon(0), self.CUT, 1)
+        me.open()
+        me.pick("Change")
+        me.pick("Wash")
+        me.answer(True)
+        self.forget(me, 1)
+        self.assertIn("Cut", me.answer(True))
+        self.assertIn("Hydro Pump", me.through())
+        self.assertEqual(self.moves(me)[1], self.HYDRO_PUMP)
 
     def test_several(self):
         me = Player()
@@ -754,6 +779,27 @@ class Relearn(unittest.TestCase):
         after = [me.get(me.mon(1), MOVE + n) for n in range(4)]
         self.assertEqual(sum(a != b for a, b in zip(after, before)), 1, (before, after))
         self.assertTrue(set(after) - set(before) <= {m for s in (403, 404, 405) for _, m in learnset(me, s)})
+        me.close()
+
+    def test_instead_of_an_hm_move(self):
+        me = Player({"Vanilla.Hms": 1})
+        me.start_again()
+        me.set_party(me.make("LUXRAY", 40))
+        hms = [enum("moves")["MOVE_" + m] for m in ("STRENGTH", "CUT", "FLY", "SURF")]
+        for n, move in enumerate(hms):
+            me.game.call("Pokemon_ResetMoveSlot", me.mon(0), move, n)
+        me.open()
+        me.pick("Relearn")
+        me.pick_mon(0)
+        me.game.run(200)
+        me.wait_screen()
+        for _ in range(60):
+            if me.list_open():
+                break
+            me.game.press("a", 3, 27)
+        after = [me.get(me.mon(0), MOVE + n) for n in range(4)]
+        self.assertNotIn(after[0], hms + [0])
+        self.assertEqual(after[1:], hms[1:])
         me.close()
 
 

@@ -124,6 +124,17 @@ a version from before it can still be linked. The count of meetings isn't touche
 
 By the soul link rules Spiritomb is an encounter of Route 209, like any other there.
 
+## Forgetting HM moves
+
+An option of "HMs need only the badge", because then no Pokemon has to know them. Where the
+game asks which move to forget, it takes an HM move like any other: for TMs and HMs, move
+tutors, new levels (also in a battle), evolutions, and in the quick menu for **Relearn a move** and
+**Change Rotom's form**. HMs still aren't used up, and the rest of what the game knows about HM moves
+stays, such as that the last Pokemon with Surf can't be released from a box. Like Rotom it is
+all in `Feature::FileChanges`, two jumps in the game's code, so savestates from before it
+still fit, though the game then refuses until it starts again, and players with a version
+from before it can still be linked.
+
 ## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
