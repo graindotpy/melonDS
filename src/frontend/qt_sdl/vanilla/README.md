@@ -88,6 +88,25 @@ the television's script is different, in the emulator's copy of the game
 (`Feature::FileChanges`). There is no code for it in the game's memory, so savestates
 from before it still fit, and players with a version from before it can still be linked.
 
+## Berries
+
+An option of "items". The left clerk of the Poke Mart in Jubilife City also sells
+Sitrus, Cheri, Chesto, Pecha, Rawst, Aspear, Persim and Lum Berries, for 100 each, after
+the Air Mail and Heal Balls it always had. Selling one still brings 10, as in the
+original. Like Rotom it is all in `Feature::FileChanges`: the list, where the list is, and
+the function that knows a shop's prices. So here too savestates from before it still
+fit, though the shop then is as it was until the game starts again, and players with a
+version from before it can still be linked.
+
+## Game Corner prizes
+
+An option of "items". Every prize at the Prize Exchange in Veilstone City costs 0 Coins,
+and the list says so. Neither Coins nor a Coin Case are needed, and Coins the player has
+stay. It is still one prize at a time, as long as there is room in the Bag, and they sell
+for what they always did. The slot machines, and buying Coins, are the original's. Like
+Rotom, this only changes a script in the emulator's copy of the game. A savestate that was
+made inside the building keeps the old prices until the player goes out and in again.
+
 ## Spiritomb
 
 An option of "items". Spiritomb comes to the Hallowed Tower on Route 209 as soon as the
