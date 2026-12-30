@@ -49,6 +49,8 @@ struct Host
     virtual std::string FilePath(const std::string& /*key*/) { return {}; }     // of an Option that is a file
 };
 
+constexpr u32 kInFile = 0xFFFFFFFE;     // for a change to a data file, which has no fixed place in memory
+
 // One change to the game's own code or data
 struct Change
 {
@@ -56,7 +58,8 @@ struct Change
     u32 kind = 0;           // VP_HOOK_..., without the part
     u32 part = 0;           // VP_PART
     u32 address = 0;        // in memory
-    u32 overlay = 0;        // or VP_STATIC
+    u32 overlay = 0;        // or VP_STATIC, or kInFile
+    std::string name;       // of a FileChange
     u32 romOffset = 0;      // in the game file, which itself stays as it was
     std::vector<u8> before, after;
 };
@@ -129,6 +132,7 @@ private:
 
     Feature* Find(int id) const;
     bool AddHooks(int id, const u8* code, u32 len);
+    bool AddFileChanges(const Feature& feature);
     bool Wanted(const Change& hook) const;
     void Install(melonDS::NDS& nds);
     bool GameLoaded(const melonDS::NDS& nds) const;
@@ -160,6 +164,7 @@ private:
     u32 romLen = 0;
     std::vector<Change> changes;                            // made to the ROM in memory
     std::vector<Change> hooks;                              // of every feature, on or off
+    std::vector<Change> fileChanges;                        // the same, for data files
     std::vector<std::pair<u32, std::vector<u8>>> blocks;    // the code in memory: address, bytes
     u32 bootsSeen = 0;          // the core's count, 0 before the first start
 

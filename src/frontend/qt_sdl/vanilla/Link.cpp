@@ -221,6 +221,7 @@ bool Link::Apply(const Settings& get)
     for (const Change& c : changes) memcpy(rom + c.romOffset, c.before.data(), c.before.size());
     changes.clear();
     hooks.clear();
+    fileChanges.clear();
     blocks.clear();
     parts.clear();
     settings.clear();
@@ -246,7 +247,7 @@ bool Link::Apply(const Settings& get)
 
     // Know every hook, so that a savestate made with other settings can be put right
     bool ok = AddHooks(VP_ID_CORE, VanillaBlobs::core, sizeof(VanillaBlobs::core));
-    for (const auto& f : features) ok = AddHooks(f->Id(), f->Code(), f->CodeSize()) && ok;
+    for (const auto& f : features) ok = AddHooks(f->Id(), f->Code(), f->CodeSize()) && AddFileChanges(*f) && ok;
     if (!ok || !want)
     {
         if (!ok) host.Show("Platinum's extra features couldn't be added");
@@ -254,12 +255,13 @@ bool Link::Apply(const Settings& get)
     }
     enabled = want | 1;
 
-    for (const Change& h : hooks)
-    {
-        if (!Wanted(h)) continue;
-        memcpy(rom + h.romOffset, h.after.data(), h.after.size());
-        changes.push_back(h);
-    }
+    for (const auto* list : { &hooks, &fileChanges })
+        for (const Change& h : *list)
+        {
+            if (!Wanted(h)) continue;
+            memcpy(rom + h.romOffset, h.after.data(), h.after.size());
+            changes.push_back(h);
+        }
     blocks.push_back({ VP_CORE_BASE, std::vector<u8>(VanillaBlobs::core, VanillaBlobs::core + sizeof(VanillaBlobs::core)) });
     for (const auto& f : features)
         if (want & (1u << f->Id()))
@@ -320,6 +322,30 @@ bool Link::AddHooks(int id, const u8* code, u32 len)
     return true;
 }
 
+bool Link::AddFileChanges(const Feature& feature)
+{
+    for (const FileChange& f : feature.FileChanges())
+    {
+        const size_t size = f.before.size();
+        if (!size || f.after.size() != size || f.romOffset >= romLen || size > romLen - f.romOffset
+            || memcmp(rom + f.romOffset, f.before.data(), size) != 0)
+        {
+            host.Log("[Vanilla] feature " + std::to_string(feature.Id()) + ": the game isn't as expected (" + f.name + ")\n");
+            return false;
+        }
+        Change c;
+        c.feature = feature.Id();
+        c.part = f.part;
+        c.overlay = kInFile;
+        c.name = f.name;
+        c.romOffset = f.romOffset;
+        c.before = f.before;
+        c.after = f.after;
+        fileChanges.push_back(std::move(c));
+    }
+    return true;
+}
+
 bool Link::Wanted(const Change& hook) const
 {
     if (!(enabled & (1u << hook.feature))) return false;
@@ -333,6 +359,12 @@ std::string Link::ChangesAsText() const
     char line[160];
     for (const Change& c : changes)
     {
+        if (c.overlay == kInFile)
+        {
+            snprintf(line, sizeof(line), " (ROM %07X): ", c.romOffset);
+            text += "[Vanilla] feature " + std::to_string(c.feature) + " changes " + c.name + line + Hex(c.before) + " to " + Hex(c.after) + "\n";
+            continue;
+        }
         char where[24] = "always loaded";
         if (c.overlay != VP_STATIC) snprintf(where, sizeof(where), "overlay %u", c.overlay);
         snprintf(line, sizeof(line), "[Vanilla] feature %d changes %08X (%s, ROM %07X): ",

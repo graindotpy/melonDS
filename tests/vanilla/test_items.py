@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the "items" feature in the real game: Rare Candies that never run
-out, the level cap, evolutions without a trade, reusable TMs, and honey trees
-without the wait. See README.md.
+out, the level cap, evolutions without a trade, reusable TMs, honey trees
+without the wait, and Rotom at any time of day. See README.md.
 
     cd tests/vanilla && python3 -m unittest -v test_items
 """
@@ -40,9 +40,9 @@ HELD = [("POLIWHIRL", "KINGS_ROCK", "POLITOED"), ("ONIX", "METAL_COAT", "STEELIX
 BY_LEVEL, BY_TRADE, BY_ITEM = 0, 1, 3
 
 
-def items(candies=0, cap=OFF, trades=0, tms=0, honey=0):
+def items(candies=0, cap=OFF, trades=0, tms=0, honey=0, rotom=0):
     return {"Vanilla.Items": 1, "Vanilla.InfiniteCandies": candies, "Vanilla.LevelCap": cap,
-            "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms, "Vanilla.InstantHoneyTrees": honey}
+            "Vanilla.TradeEvolutions": trades, "Vanilla.ReusableTMs": tms, "Vanilla.InstantHoneyTrees": honey, "Vanilla.RotomAnyTime": rotom}
 
 
 class Player:
@@ -433,6 +433,89 @@ class HoneyTrees(unittest.TestCase):
         return out
 
 
+class Rotom(unittest.TestCase):
+    """The television in the Old Chateau"""
+    TODAY, CAUGHT = (enum("vars_flags")["FLAG_" + x] for x in ("DAILY_BATTLED_OLD_CHATEAU_ROTOM", "CAUGHT_OLD_CHATEAU_ROTOM"))
+
+    def at_the_tv(self, on, hour, *flags):
+        self.me = me = Player(items(honey=1, rotom=on))
+        self.game = game = me.game
+        game.quiet()
+        for flag in flags:
+            me.reach("flag", flag, 1)
+        game.set_hour(hour)
+        game.warp("MAP_HEADER_OLD_CHATEAU_BACK_MIDDLE_WEST_ROOM", 11, 4, 0)
+        game.run(120)
+
+    def flag(self, flag): return self.game.call("VarsFlags_CheckFlag", self.me.flags, flag)
+    def in_battle(self): return self.game.u32(self.game.u32(self.game.field) + 4) != 0
+
+    def thump(self):
+        """Presses A at it, says yes, and tells whether that ends in a battle"""
+        self.game.press("a", 3, 27)
+        self.assertFalse(self.game.walking(), "it says something")
+        for _ in range(30):
+            if self.in_battle():
+                return True
+            if self.game.walking():
+                return False
+            self.game.press("a", 3, 27)
+        raise TimeoutError("still talking")
+
+    def test_any_hour(self):
+        for hour in (3, 4, 12, 19, 20):
+            night = hour < 4 or hour >= 20
+            for on in (1, 0):
+                with self.subTest(hour=hour, on=on):
+                    self.at_the_tv(on, hour)
+                    self.assertEqual(self.thump(), bool(on or night))
+                    self.assertEqual(self.flag(self.TODAY), int(on or night))
+
+    def test_once_a_day(self):
+        self.at_the_tv(1, 12)
+        self.assertTrue(self.thump())
+        self.game.run(900)
+        self.game.tap(128, 175, 4, 200)     # Run
+        for _ in range(60):             # "ROTOM disappeared into the TV". B doesn't press the TV again
+            self.game.press("b", 3, 9)
+        self.assertTrue(self.game.walking())
+        self.assertFalse(self.flag(self.CAUGHT))
+        self.assertFalse(self.thump())
+        self.game.call("VarsFlags_ClearFlag", self.me.flags, self.TODAY)    # the next day
+        self.assertTrue(self.thump())
+
+    def test_never_again_once_caught(self):
+        self.at_the_tv(1, 12, self.CAUGHT)
+        self.assertFalse(self.thump())
+
+    def test_the_same_as_at_night(self):
+        """At night the option changes nothing at all"""
+        found = []
+        for on in (1, 0):
+            self.at_the_tv(on, 22)
+            self.assertTrue(self.thump())
+            self.game.run(900)
+            found.append((self.game.rng(), self.game.save_body()))
+        self.assertEqual(*found)
+
+    def test_switched_off_again(self):
+        """The game's copy in memory is the original's again"""
+        self.at_the_tv(1, 12)
+        self.game.save()
+        for on, battle in ((0, False), (1, True)):
+            self.game.restart(settings=items(honey=1, rotom=on))
+            self.game.continue_game()
+            self.assertEqual(self.thump(), battle)
+
+    def test_a_different_setting_is_said(self):
+        pair = Pair(ready_to_travel(1, LinkedPlatinum(items(honey=1, rotom=1))), ready_to_travel(2, LinkedPlatinum(items(honey=1))))
+        pair.connect()
+        pair.run(300)
+        self.assertEqual([[x for x in pair.shown(who) if "other player" in x] for who in "ab"],
+                         [["Rotom at any time of day is off for the other player"],
+                          ["Rotom at any time of day is only on for the other player"]])
+
+
 class Vanilla(unittest.TestCase):
     """The rest of the game stays as it is"""
 
@@ -444,11 +527,11 @@ class Vanilla(unittest.TestCase):
     def test_only_what_is_on(self):
         lines = {}
         for name, settings in (("candies", items(candies=1)), ("cap", items(cap=GYMS)), ("trades", items(trades=1)),
-                               ("tms", items(tms=1)), ("honey", items(honey=1))):
+                               ("tms", items(tms=1)), ("honey", items(honey=1)), ("rotom", items(rotom=1))):
             game = LinkedPlatinum(settings)
             lines[name] = [x for x in game.changes().splitlines() if "feature 3 changes" in x]
             game.close()
-        self.assertEqual({k: len(v) for k, v in lines.items()}, {"candies": 3, "cap": 6, "trades": 2, "tms": 2, "honey": 2})
+        self.assertEqual({k: len(v) for k, v in lines.items()}, {"candies": 3, "cap": 6, "trades": 2, "tms": 2, "honey": 2, "rotom": 1})
 
     def test_savestates_fit_the_same_options(self):
         choices = [items(1, OFF, 1, 1), items(1, GYMS, 1, 1), items(candies=1), items(tms=1), items(honey=1), items()]

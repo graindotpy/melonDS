@@ -24,6 +24,7 @@ def _load():
             ("ds_open", p, [b, u, b, u, i]), ("ds_close", None, [p]), ("ds_frame", None, [p, u, i, i]),
             ("ds_ram", p, [p]), ("ds_ram_size", u, [p]), ("ds_code_changed", None, [p, u, u]),
             ("ds_read", u, [p, u]), ("ds_reg", u, [p, i]), ("ds_save", u, [p, p, u]), ("ds_save_writes", u, [p]),
+            ("ds_set_hour", None, [p, i]),
             ("ds_store_state", u, [p, ctypes.POINTER(p)]), ("ds_load_state", i, [p, b, u]), ("ds_screen", i, [p, p])):
         f = getattr(lib, name)
         f.restype, f.argtypes = result, args
@@ -99,6 +100,10 @@ class DS:
     def u16(self, addr): return struct.unpack("<H", self.read(addr, 2))[0]
     def u32(self, addr): return struct.unpack("<I", self.read(addr, 4))[0]
     def w32(self, addr, value): self.write(addr, struct.pack("<I", value & 0xFFFFFFFF))
+
+    def set_hour(self, hour):
+        """On the DS's clock, which starts at noon"""
+        self.lib.ds_set_hour(self.con, hour)
 
     def save_chip(self):
         size = self.lib.ds_save(self.con, None, 0)

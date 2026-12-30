@@ -218,6 +218,13 @@ API u32 ds_save(Console* con, u8* out, u32 len)
     if (out && len >= size) memcpy(out, con->DS->GetNDSSave(), size);
     return size;
 }
+// Sets the hour on the DS's clock, on the same day
+API void ds_set_hour(Console* con, int hour)
+{
+    int year, month, day, now, minute, second;
+    con->DS->RTC.GetDateTime(year, month, day, now, minute, second);
+    con->DS->RTC.SetDateTime(year, month, day, hour, 0, 0);
+}
 API u32 ds_save_writes(Console* con) { return con->SaveWrites; }
 
 // Returns the size, and the bytes in out until the next call
