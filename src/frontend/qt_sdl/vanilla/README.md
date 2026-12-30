@@ -88,6 +88,15 @@ the television's script is different, in the emulator's copy of the game
 (`Feature::FileChanges`). There is no code for it in the game's memory, so savestates
 from before it still fit, and players with a version from before it can still be linked.
 
+## Game Corner prizes
+
+An option of "items". Every prize at the Prize Exchange in Veilstone City costs 0 Coins,
+and the list says so. Neither Coins nor a Coin Case are needed, and Coins the player has
+stay. It is still one prize at a time, as long as there is room in the Bag, and they sell
+for what they always did. The slot machines, and buying Coins, are the original's. Like
+Rotom, this only changes a script in the emulator's copy of the game. A savestate that was
+made inside the building keeps the old prices until the player goes out and in again.
+
 ## Rules for the code
 
 - Stay in your own block. The emulator half can't write anywhere else, except to
