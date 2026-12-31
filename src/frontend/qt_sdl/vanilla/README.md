@@ -53,25 +53,42 @@ player should know:
 - **Infinite Repel** follows the rule of a normal Repel: wild Pokemon weaker than
   the first one that can fight stay away. It is remembered in `<save>.menu`. The
   Repel steps in the save aren't touched, so a normal Repel still says when it ends.
+- **PC** has the four ways into the boxes, and the Mailbox, the Ball Capsules and,
+  for a Champion, the Hall of Fame. Reading and giving Mail puts the picture of the PC
+  on the map away and back, which only happens if the player stands at one: without
+  that the game crashes anywhere else.
 - **Give a status** follows the game's immunities. The turns of sleep are those the
-  Pokemon can't move in battle.
-- **Max happiness** sets one Pokemon of the party to 255, the most there is. Those
-  that evolve by happiness can then do so with **Evolve**, or at their next level.
-- **Change Rotom's form** is there while a Rotom that can change is in the party. It does what
-  the appliances in Rotom's room do, with the game's own function, but needs neither the
-  room nor the Secret Key: the form's move takes the place of the last form's, and goes
-  when Rotom is normal again. One that knows four other moves has to forget one of
-  them, or stays as it is. Two of the same form are fine here.
+  Pokemon can't move in battle. Only for the party: in a box there is no status.
+- **Max happiness** sets a Pokemon to 255, the most there is. Those that evolve by
+  happiness can then do so with **Evolve**, or at their next level.
 - **Level all** raises party and boxes to the cap of the "items" feature, and never
   lowers anyone. Without a cap it does nothing. It then offers the evolutions the
-  party skipped. For those in the boxes there is **Evolve**, once they are out.
-- **Relearn a move** has every move the Pokemon could have learned by levelling up
-  so far, also as its earlier evolutions. The game doesn't keep a record of moves
-  from TMs or as an Egg, so those aren't in it.
+  party skipped. Those in the boxes are in the list of **Evolve**.
+- **Edge party Exp.** brings everyone in the party to one point before the next level.
+  Nobody's level changes, so it goes together with the level cap.
+- **Moves and forms**:
+  - **Relearn a move** has every move the Pokemon could have learned by levelling up
+    so far, also as its earlier evolutions. The game doesn't keep a record of moves
+    from TMs or as an Egg, so those aren't in it.
+  - **Tutor moves** has what the move tutors of the whole region teach it, for nothing
+    and from the start.
+  - **Change Rotom's form** is there while there is a Rotom that can change. It does what
+    the appliances in Rotom's room do, with the game's own function, but needs neither the
+    room nor the Secret Key: the form's move takes the place of the last form's, and goes
+    when Rotom is normal again. One that knows four other moves has to forget one of
+    them, or stays as it is. Two of the same form are fine here.
+- **Evolve** is for those that could evolve by a level at this moment.
+- Pokemon are picked from a list on the map: a page for the party and one for each box
+  that isn't empty, with Left and Right. **Evolve** begins with a page of everyone who can
+  evolve now, wherever they are, and into what; Rotom's list has only the Rotoms. After each
+  one the list is back where it was, and B leaves it.
+- One from a box is worked on in a copy, as it has no stats there, and only its boxed form
+  goes back. A Shedinja joins the party, as always.
 - **Reopen this route** is there once the soul link rules have started in the save, see
   [RULES.md](RULES.md). The menu only passes the wish on: `rules` does the work.
 - Eggs, and Pokemon that are dead by the soul link rules, are never healed, given a
-  status, made happy, raised, evolved or given another form.
+  status, made happy, raised, evolved, taught a move or given another form, in the party
+  or in a box. The list says "dead" next to them.
 - It stays shut in Amity Square, Pal Park and the Battle Frontier, and its PC also
   in the Distortion World and the Safari Zone.
 
