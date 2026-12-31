@@ -87,5 +87,8 @@ generators, the save data, the characters on the map and the player's place.
     result = compare(plain_game, game_with_feature, state, seed=1, loops=1000)
     print(result.difference)            # None, or (loop, what)
 
-`test_followers.py` uses it. To see the walking pictures as well, name a modded
+`test_vanilla.py` does that with all features on at once: walking in five places,
+three battles, and next to a friend. It also checks that with all of them off the
+whole memory is the original's. Run it after every change to the features, about
+four minutes. `test_followers.py` uses `witness.py` too. To see the walking pictures as well, name a modded
 copy in FOLLOWER_SPRITES; without one it uses the icons of the original game.

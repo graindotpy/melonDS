@@ -98,9 +98,10 @@ def play(game, buttons, each_frame=None):
     game.write(NOTES, bytes(8 + RING * 32))
     masks = [sum(KEYS[k] for k in b.split()) for b in buttons] + [0] * 8
     game.write(BUTTONS, struct.pack("<%dH" % len(masks), *masks))
-    main = game.sym("NitroMain")
+    main, calls = game.sym("NitroMain"), {}
     for target, mine in (("PlayTime_IncrementTimer", "note"), ("ReadKeypadAndTouchpad", "buttons")):
         site = next(a for a in range(main, main + 0x1B4, 2) if game.read(a, 4) == bl(a, game.sym(target)))
+        calls[site] = game.read(site, 4)
         game.write(site, bl(site, names[mine]))
 
     notes, frames = [], 0
@@ -113,20 +114,25 @@ def play(game, buttons, each_frame=None):
             each_frame(game)
         if frames > 6 * len(buttons):
             raise TimeoutError("the game hangs")
+    for site, call in calls.items():        # as it was, for whoever goes on
+        game.write(site, call)
     return notes[:len(buttons)], frames
 
 
-def compare(plain, other, state, seed=1, loops=1000, each_frame=None):
+def compare(plain, other, state, seed=1, loops=1000, each_frame=None, buttons=None, ignore=()):
     """Both from state. each_frame(game) is called for the other one.
-    difference is None or (loop, what), of the first one"""
-    buttons = random_buttons(seed, loops)
+    buttons, like ["a", "up b", ""] with one for each loop, replace the random
+    ones. ignore has names from WHAT. difference is None or (loop, what), of the
+    first one"""
+    buttons = buttons or random_buttons(seed, loops)
     runs = []
     for game, look in ((plain, None), (other, each_frame)):
         game.load(state)
         runs.append(play(game, buttons, look))
     difference = None
     for loop, (a, b) in enumerate(zip(runs[0][0], runs[1][0])):
-        if a != b:
-            difference = loop, [name for name, x, y in zip(WHAT, a, b) if x != y]
+        what = [name for name, x, y in zip(WHAT, a, b) if x != y and name not in ignore]
+        if what:
+            difference = loop, what
             break
     return Result(difference, (runs[0][1], runs[1][1]), runs[0][0])
