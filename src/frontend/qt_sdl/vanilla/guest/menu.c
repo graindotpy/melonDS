@@ -1,16 +1,16 @@
 // The quick menu: Select opens it while walking around. It has an endless
-// Repel, healing, the PC, status conditions, happiness, Rotom's forms, raising everyone
-// to the level cap, earlier moves and skipped evolutions.
+// Repel, healing, the PC with its mailbox, ball capsules and Hall of Fame, status
+// conditions, happiness, raising everyone to the level cap or to just below the next
+// level, earlier moves and those of move tutors, Rotom's forms and skipped evolutions.
 //
 // It is one of the game's own field tasks, like the X menu. So it can't open in a
 // battle, a conversation or a scene, and nothing else goes on while it is open.
 // The party screen, PC, move and evolution screens in it are the game's own.
+//
+// What depends on where the menu lives is at the end, behind the few functions under
+// "the host". A build with MENU_HOST defined takes them from that file instead, so that
+// the same menu can go into another copy of the game without our other features.
 #include "vp.h"
-#include "menu.h"
-#include "items.h"
-#include "rules.h"
-
-static MenuBox box VP_SECTION(".vpshared");
 
 typedef void Mon;
 typedef void BoxMon;
@@ -33,6 +33,7 @@ typedef struct { uint32_t words[4]; } Window;
 typedef struct { void* choices; Window* window; uint8_t font, columns, rows, flags; } MenuTemplate;
 typedef struct { uint8_t layer, left, top, width, height, palette; uint16_t tile; } WindowTemplate;
 typedef struct { void* save; int mode; int journal; } StorageSession;
+typedef struct { uint16_t move; uint8_t shards[4]; uint32_t location; } TutorMove;
 typedef struct
 {
     Mon* mon;
@@ -49,10 +50,10 @@ enum
     LAYER = 3, FRAME_TILE = 1024 - 30 - 9, FRAME_PALETTE = 11, TEXT_PALETTE = 12, MESSAGE_TILE = 567,
     FONT_MESSAGE = 1, NOTHING_CHOSEN = -1, CANCEL = -2,
     PARTY = 6, NO_SLOT = 7, BOXES = 18, BOX_SIZE = 30, MOVES = 4, MAX_LEVEL = 100, MAX_HAPPINESS = 255, MAX_EVOLUTIONS = 7,
-    MOVES_END = 0xFFFF, MAX_OLD_MOVES = 80, SPECIES_COUNT = 493, SPECIES_SHAYMIN = 492, SPECIES_ROTOM = 479, ROTOM_FORMS = 6,
+    MOVES_END = 0xFFFF, MAX_OLD_MOVES = 80, TUTOR_MOVES = 38, SPECIES_COUNT = 493, SPECIES_SHAYMIN = 492, SPECIES_ROTOM = 479, ROTOM_FORMS = 6,
 
     MON_SPECIES = 5, MON_EXP = 8, MON_HAPPINESS = 9, MON_ABILITY = 10, MON_MOVE1 = 54, MON_MOVE1_PP = 58, MON_MOVE1_PP_UPS = 62,
-    MON_IS_EGG = 76, MON_FORM = 112, MON_RULES_MARK = 114, MON_NICKNAME = 117, MON_STATUS = 160, MON_LEVEL = 161,
+    MON_IS_EGG = 76, MON_FORM = 112, MON_NICKNAME = 117, MON_STATUS = 160, MON_LEVEL = 161,
     MON_HP = 163, MON_MAX_HP = 164, MON_EXISTS = 172, MON_TYPE1 = 177, MON_TYPE2 = 178,
 
     TYPE_POISON = 3, TYPE_STEEL = 8, TYPE_FIRE = 10, TYPE_ICE = 15,
@@ -72,6 +73,7 @@ enum
 #define FieldSystem_CreateTask      ((void (*)(Field*, int (*)(Task*), void*))VP_FN(0x02050904))
 #define FieldTask_GetFieldSystem    ((Field* (*)(Task*))VP_FN(0x02050A60))
 #define FieldTransition_FadeOutAndFinishMap ((void (*)(Task*))VP_FN(0x02055974))
+#define FieldTransition_FadeOut     ((void (*)(Task*))VP_FN(0x020558AC))
 #define FieldTransition_StartMap    ((void (*)(Task*))VP_FN(0x02055868))
 #define FieldTransition_FadeIn      ((void (*)(Task*))VP_FN(0x020558F0))
 #define FieldSystem_IsRunningApplication ((int (*)(Field*))VP_FN(0x020509B4))
@@ -135,6 +137,14 @@ enum
 #define SaveData_GetVarsFlags       ((void* (*)(void*))VP_FN(0x020507E4))
 #define SaveData_SetFullSaveRequired ((void (*)(void))VP_FN(0x02024804))
 #define FieldSystem_OpenPokemonStorage ((void (*)(Field*, StorageSession*))VP_FN(0x0203D754))
+#define FieldTask_OpenMailbox       ((void (*)(Task*))VP_FN(0x020736D8))
+#define FieldTask_OpenPCHallOfFameScreen ((void* (*)(Field*))VP_FN(0x0203E244))
+#define CapsuleMenu_StartFieldTask  ((void (*)(Task*, void*))VP_FN(0x020980DC))
+#define SaveData_GetMailbox         ((void* (*)(void*))VP_FN(0x02028430))
+#define Mailbox_CountMail           ((int (*)(void*, int))VP_FN(0x02028494))
+#define SaveData_GetSealCase        ((void* (*)(void*))VP_FN(0x0202CA1C))
+#define SealCase_CountUniqueSeals   ((int (*)(void*))VP_FN(0x0202CBA8))
+#define SystemFlag_CheckGameCompleted ((int (*)(void*))VP_FN(0x0206A954))
 #define FieldSystem_OpenPartyMenu_SelectPokemon ((void* (*)(int, Field*))VP_FN(0x0203D3C0))
 #define PartyMenu_GetSelectedSlot   ((int (*)(void*))VP_FN(0x0203D408))
 #define FieldSystem_OpenMoveReminderMenu ((void (*)(Field*, MoveReminder*))VP_FN(0x0203E284))
@@ -157,6 +167,8 @@ enum
 #define Pokemon_GetBaseSpeciesFromPersonalData ((uint16_t (*)(uint16_t))VP_FN(0x02076F84))
 #define Pokemon_LoadLevelUpMovesOf  ((void (*)(int, int, uint16_t*))VP_FN(0x02077D28))
 #define LoadSpeciesEvolutions       ((void (*)(int, Evolution*))VP_FN(0x0207821C))
+#define Pokemon_ReadMovesetMaskByte ((uint8_t (*)(Mon*, uint8_t))VP_FN(0x021F7A74))    // overlay 5: only with the map there
+#define tutorTable                  ((const TutorMove*)0x02200CE4)                      // the same
 #define MoveTable_CalcMaxPP         ((uint8_t (*)(uint16_t, uint8_t))VP_FN(0x020790DC))
 #define Evolution_Begin             ((void* (*)(void*, Mon*, int, void*, int, void*, void*, void*, void*, int, int, int))VP_FN(0x0207AE68))
 #define Evolution_IsDone            ((int (*)(void*))VP_FN(0x0207B0D0))
@@ -173,6 +185,21 @@ enum
 
 static Field* field;
 static Task* task;
+
+// ---- the host -------------------------------------------------------------
+// What isn't the same everywhere the menu lives. Defined at the end of this file.
+static int isDead(BoxMon* mon);         // never to be changed, whatever is picked
+static int levelCap(void);              // MAX_LEVEL for none
+static const char* noCapMessage(void);
+static int repelIsOn(void);
+static void setRepel(int on);
+static void addHostEntry(void);         // at most one entry of its own, with the value HOST
+static int runHostEntry(void);          // a function with STEPS
+static int isBlockedByHost(void);       // places of its own where the menu can't be used
+static void hostOpened(void);           // the menu opens now
+// For the host to call once the game has looked at the input: opens the menu if one of
+// `keys` was pressed and this is a time for it. The same ones close it.
+static int openMenu(Field* fieldSystem, uint32_t keys);
 
 // ---- words ---------------------------------------------------------------
 static uint16_t text[256];
@@ -304,6 +331,7 @@ static int ask(void)
 }
 
 // ---- a list on the right, as the X menu ------------------------------------
+static uint32_t openKeys;
 static struct { void *strings, *menu; Window window; int count, chosen; } list;
 
 static void beginList(int most)
@@ -342,7 +370,7 @@ static int chooseFrom(int width, uint8_t* cursor)
     t.columns = 1;
     t.rows = list.count;
     t.flags = 1 << 6;       // no extra line spacing, with a cursor, and round from the last to the first
-    list.menu = Menu_New(&t, 10, 0, *cursor, HEAP_FIELD, KEY_B | KEY_SELECT);
+    list.menu = Menu_New(&t, 10, 0, *cursor, HEAP_FIELD, KEY_B | openKeys);
     Window_ScheduleCopyToVRAM(&list.window);
     NEXT_FRAME;         // the button that led here doesn't count
     WAIT((list.chosen = Menu_ProcessInputWithSound(list.menu, SOUND_CHOICE)) != NOTHING_CHOSEN);
@@ -399,11 +427,11 @@ static int pickMon(void)
 static uint32_t get(Mon* mon, int what) { return Pokemon_GetValue(mon, what, 0); }
 static void set(Mon* mon, int what, uint32_t value) { Pokemon_SetValue(mon, what, &value); }
 
-// A real Pokemon that isn't an egg, nor dead by the soul link rules
+// A real Pokemon that isn't an egg, nor dead
 static int mayChangeBox(BoxMon* mon)
 {
     return BoxPokemon_GetValue(mon, MON_EXISTS, 0) && !BoxPokemon_GetValue(mon, MON_IS_EGG, 0)
-        && BoxPokemon_GetValue(mon, MON_RULES_MARK, 0) != RULES_DEAD;
+        && !isDead(mon);
 }
 static int mayChange(Mon* mon) { return mayChangeBox(mon); }     // a party Pokemon begins with its boxed form
 
@@ -655,6 +683,70 @@ done:
 // ---- the PC ------------------------------------------------------------------
 static int isDistortionWorld(int map) { return map >= 573 && map <= 583; }
 
+// The mailbox has its own list on the map, and comes back to it
+static int useMailbox(void)
+{
+    STEPS;
+    if (!Mailbox_CountMail(SaveData_GetMailbox(field->save), 0))
+    {
+        begin("There is no Mail in the Mailbox.");
+        WAIT(say());
+        goto done;
+    }
+    FieldTask_OpenMailbox(task);
+    NEXT_FRAME;
+    MapObjectMan_PauseAllMovement(field->mapObjects);
+    NEXT_FRAME;
+done:
+    END_STEPS;
+}
+
+static int useCapsules(void)
+{
+    STEPS;
+    if (!SealCase_CountUniqueSeals(SaveData_GetSealCase(field->save)))
+    {
+        begin("Ball Capsules can't be used because\nyou don't have any Seals.");
+        WAIT(say());
+        goto done;
+    }
+    FieldTransition_FadeOut(task);
+    NEXT_FRAME;
+    CapsuleMenu_StartFieldTask(task, field->save);      // ends the map, and starts it again
+    NEXT_FRAME;
+    MapObjectMan_PauseAllMovement(field->mapObjects);
+    FieldTransition_FadeIn(task);
+    NEXT_FRAME;
+    NEXT_FRAME;
+done:
+    END_STEPS;
+}
+
+static int showHallOfFame(void)
+{
+    static void* hall;
+    static int damaged;
+    STEPS;
+    WAIT(leaveMap());
+    hall = FieldTask_OpenPCHallOfFameScreen(field);
+    damaged = !hall;
+    if (hall)
+    {
+        NEXT_FRAME;
+        WAIT(!FieldSystem_IsRunningApplication(field));
+        Heap_Free(hall);
+    }
+    WAIT(backToMap());
+    if (damaged)
+    {
+        begin("Your Hall of Fame data is corrupted.|It will be fixed if you enter the\nHall of Fame again.");
+        WAIT(say());
+    }
+    END_STEPS;
+}
+
+enum { DEPOSIT, WITHDRAW, MOVE_MONS, MOVE_ITEMS, MAILBOX, CAPSULES, HALL_OF_FAME };
+
 static int usePC(void)
 {
     static StorageSession session;
@@ -671,14 +763,32 @@ static int usePC(void)
         cursor = 0;
         for (;;)
         {
-            beginList(5);
-            add("Deposit", 0);
-            add("Withdraw", 1);
-            add("Move Pok#mon", 2);
-            add("Move items", 3);
+            beginList(8);
+            add("Deposit", DEPOSIT);
+            add("Withdraw", WITHDRAW);
+            add("Move Pok#mon", MOVE_MONS);
+            add("Move items", MOVE_ITEMS);
+            add("Mailbox", MAILBOX);
+            add("Ball Capsules", CAPSULES);
+            if (SystemFlag_CheckGameCompleted(SaveData_GetVarsFlags(field->save))) add("Hall of Fame", HALL_OF_FAME);
             add("Back", CANCEL);
             WAIT(chooseFrom(14, &cursor));
             if (list.chosen == CANCEL) break;
+            else if (list.chosen == MAILBOX)
+            {
+                WAIT(useMailbox());
+                continue;
+            }
+            else if (list.chosen == CAPSULES)
+            {
+                WAIT(useCapsules());
+                continue;
+            }
+            else if (list.chosen == HALL_OF_FAME)
+            {
+                WAIT(showHallOfFame());
+                continue;
+            }
             session.save = field->save;
             session.mode = list.chosen;
             session.journal = 0;
@@ -752,14 +862,6 @@ static int pickAndEvolve(void)
 }
 
 // ---- everyone to the level cap ------------------------------------------------
-static int levelCap(void)
-{
-    const VpHeader* items = (const VpHeader*)VP_ITEMS_BASE;
-    if (!(((const VpCoreShared*)VP_CORE_SHARED)->enabled & (1u << VP_ID_ITEMS))
-        || items->magic != VP_MAGIC || items->id != VP_ID_ITEMS) return MAX_LEVEL;
-    return ITEMS_LEVEL_CAP();
-}
-
 // The experience that it's short of the cap, or 0 if there's nothing to do
 static uint32_t missingExp(BoxMon* mon, int cap)
 {
@@ -780,7 +882,7 @@ static int levelAll(void)
     cap = levelCap();
     if (cap >= MAX_LEVEL)
     {
-        begin("There is no level cap right now, so\nnobody was changed.|You can set a level cap in the\nemulator's Platinum features.");
+        begin(noCapMessage());
         WAIT(say());
         goto done;
     }
@@ -868,6 +970,44 @@ done:
     END_STEPS;
 }
 
+// ---- the party to just below the next level --------------------------------------
+// As far as it gets without a level, so the level cap has no say in it. 0: nothing to do
+static uint32_t expBeforeLevel(Mon* mon)
+{
+    const uint32_t level = get(mon, MON_LEVEL);
+    uint32_t exp;
+    if (!mayChange(mon) || level >= MAX_LEVEL) return 0;
+    exp = Pokemon_GetSpeciesBaseExpAt(get(mon, MON_SPECIES), level + 1) - 1;
+    return (get(mon, MON_EXP) < exp) ? exp : 0;
+}
+
+static int edgeParty(void)
+{
+    int i, count = 0;
+    STEPS;
+    for (i = 0; i < Party_GetCurrentCount(party()); i++) if (expBeforeLevel(Party_GetPokemonBySlotIndex(party(), i))) count++;
+    if (!count)
+    {
+        begin("Nobody in your party can get closer\nto the next level.");
+        WAIT(say());
+        goto done;
+    }
+    begin("Put your party 1 Exp. Point below\nthe next level?");
+    WAIT(ask());
+    if (!yes) goto done;
+    for (i = 0; i < Party_GetCurrentCount(party()); i++)
+    {
+        Mon* mon = Party_GetPokemonBySlotIndex(party(), i);
+        const uint32_t exp = expBeforeLevel(mon);
+        if (exp) set(mon, MON_EXP, exp);
+    }
+    Sound_PlayEffect(SOUND_HEAL);
+    begin("Done! Everyone in your party is 1 Exp.\nPoint below the next level.");
+    WAIT(say());
+done:
+    END_STEPS;
+}
+
 // ---- moves from earlier ---------------------------------------------------------
 static uint16_t oldMoves[MAX_OLD_MOVES + 1];
 static int oldMoveCount;
@@ -922,11 +1062,40 @@ __attribute__((noinline)) static void findOldMoves(Mon* mon)
     addOldMoves(mon, first, 0);
 }
 
-static int relearnMove(void)
+// What the move tutors of the whole region teach. Their tables go with the map, so this
+// notes them for the party before it leaves.
+enum { TUTOR_BYTES = (TUTOR_MOVES + 7) / 8 };
+static uint16_t tutorMoves[TUTOR_MOVES];
+static uint8_t tutorMasks[PARTY][TUTOR_BYTES];
+
+static void noteTutorMoves(void)
+{
+    int i, j;
+    for (i = 0; i < TUTOR_MOVES; i++) tutorMoves[i] = tutorTable[i].move;
+    for (i = 0; i < Party_GetCurrentCount(party()); i++)
+        for (j = 0; j < TUTOR_BYTES; j++) tutorMasks[i][j] = Pokemon_ReadMovesetMaskByte(Party_GetPokemonBySlotIndex(party(), i), j);
+}
+
+// The ones that the one in `slot` can learn and doesn't know, into the same list
+static void findTutorMoves(Mon* mon)
+{
+    int i, j;
+    oldMoveCount = 0;
+    for (i = 0; i < TUTOR_MOVES; i++)
+    {
+        int known = !(tutorMasks[slot][i / 8] >> (i % 8) & 1);
+        for (j = 0; j < MOVES; j++) known |= get(mon, MON_MOVE1 + j) == tutorMoves[i];
+        if (!known) oldMoves[oldMoveCount++] = tutorMoves[i];
+    }
+    oldMoves[oldMoveCount] = MOVES_END;
+}
+
+static int learnMove(int fromTutor)
 {
     static MoveReminder reminder;
     static int none;
     STEPS;
+    if (fromTutor) noteTutorMoves();
     WAIT(pickMon());
     none = 0;
     if (slot >= 0)
@@ -934,7 +1103,8 @@ static int relearnMove(void)
         none = !mayChange(picked());
         if (!none)
         {
-            findOldMoves(picked());
+            if (fromTutor) findTutorMoves(picked());
+            else findOldMoves(picked());
             none = !oldMoveCount;
         }
         if (!none)
@@ -945,7 +1115,7 @@ static int relearnMove(void)
             reminder.trainer = SaveData_GetTrainerInfo(field->save);
             reminder.options = SaveData_GetOptions(field->save);
             reminder.moves = oldMoves;
-            reminder.tutor = 1;     // as the game does it for its Move Reminder
+            reminder.tutor = 1;     // as the game does it for its Move Reminder: a list to pick from
             FieldSystem_OpenMoveReminderMenu(field, &reminder);
             NEXT_FRAME;
             WAIT(!FieldSystem_IsRunningApplication(field));
@@ -954,11 +1124,152 @@ static int relearnMove(void)
     WAIT(backToMap());
     if (none)
     {
-        begin("There is no move it could\nremember.");
+        begin(fromTutor ? "There is no tutor move it could\nlearn." : "There is no move it could\nremember.");
         WAIT(say());
     }
     END_STEPS;
 }
+
+static int movesAndForms(void)
+{
+    enum { RELEARN, TUTOR, ROTOM };
+    static uint8_t cursor;
+    STEPS;
+    cursor = 0;
+    for (;;)
+    {
+        beginList(4);
+        add("Relearn a move", RELEARN);
+        add("Tutor moves", TUTOR);
+        if (findRotoms()) add("Change Rotom's form", ROTOM);
+        add("Back", CANCEL);
+        WAIT(chooseFrom(16, &cursor));
+        if (list.chosen == CANCEL) break;
+        else if (list.chosen == ROTOM) WAIT(changeRotom());
+        else WAIT(learnMove(list.chosen == TUTOR));
+    }
+    END_STEPS;
+}
+
+// ---- the menu itself -------------------------------------------------------------
+enum { REPEL, HEAL, PC, STATUS, HAPPINESS, LEVEL, EDGE, MOVES_AND_FORMS, EVOLVE, HOST };
+
+// Places with a party of their own, or where the game notes which of the party does what
+static int isBlockedHere(void)
+{
+    const int map = field->location[0];
+    return (map >= 326 && map <= 331) || map == 493 || (map >= 559 && map <= 565) || map == MAP_AMITY_SQUARE
+        || SystemFlag_CheckInPalPark(SaveData_GetVarsFlags(field->save)) || FieldSystem_IsInBattleTowerSalon(field)
+        || isBlockedByHost();
+}
+
+static int runMenu(void)
+{
+    static uint8_t cursor;
+    int cap;
+    STEPS;
+    MapObjectMan_PauseAllMovement(field->mapObjects);
+    NEXT_FRAME;         // the button that opened the menu closes it too
+    if (isBlockedHere())
+    {
+        begin("The quick menu can't be used here.");
+        WAIT(say());
+        goto done;
+    }
+    hostOpened();
+    for (;;)
+    {
+        beginList(11);      // the most that fit on the screen
+        add(repelIsOn() ? "Infinite Repel: on" : "Infinite Repel: off", REPEL);
+        add("Heal the party", HEAL);
+        add("PC", PC);
+        add("Give a status", STATUS);
+        add("Max happiness", HAPPINESS);
+        cap = levelCap();
+        begin("Level all to ");
+        if (cap < MAX_LEVEL) putNumber(cap);
+        else put("cap");
+        addEntry(LEVEL);
+        add("Edge party Exp.", EDGE);
+        add("Moves and forms", MOVES_AND_FORMS);
+        add("Evolve", EVOLVE);
+        addHostEntry();
+        add("Close", CANCEL);
+        WAIT(chooseFrom(16, &cursor));
+        if (list.chosen == CANCEL) break;
+        else if (list.chosen == REPEL)
+        {
+            setRepel(!repelIsOn());
+            Sound_PlayEffect(SOUND_REPEL);
+        }
+        else if (list.chosen == HEAL) WAIT(healParty());
+        else if (list.chosen == PC) WAIT(usePC());
+        else if (list.chosen == STATUS) WAIT(giveStatus());
+        else if (list.chosen == HAPPINESS) WAIT(maxHappiness());
+        else if (list.chosen == LEVEL) WAIT(levelAll());
+        else if (list.chosen == EDGE) WAIT(edgeParty());
+        else if (list.chosen == MOVES_AND_FORMS) WAIT(movesAndForms());
+        else if (list.chosen == EVOLVE) WAIT(pickAndEvolve());
+        else if (list.chosen == HOST) WAIT(runHostEntry());
+    }
+done:
+    MapObjectMan_UnpauseAllMovement(field->mapObjects);
+    END_STEPS;
+}
+
+static int menuTask(Task* t)
+{
+    task = t;
+    field = FieldTask_GetFieldSystem(t);
+    return runMenu();
+}
+
+static int openMenu(Field* fieldSystem, uint32_t keys)
+{
+    int state;
+    if (fieldSystem->task) return 0;        // the Distortion World may have started one all the same
+    if (!(pressedKeys & keys)
+        || (heldKeys & (KEY_A | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_SELECT | KEY_START) & ~keys)) return 0;
+    state = PlayerAvatar_GetPlayerMoveState(fieldSystem->player);
+    if ((state != MOVE_STATE_NONE && state != MOVE_STATE_END) || !FieldSystem_IsInValidLocation(fieldSystem)
+        || !Party_GetCurrentCount(SaveData_GetParty(fieldSystem->save))) return 0;
+    openKeys = keys;
+    // From here on as the X menu does it
+    Sound_PlayEffect(SOUND_OPEN);
+    if (PlayerAvatar_CheckForceStopMovement(fieldSystem->player) == 1)
+        PlayerAvatar_ForceStopMovement(fieldSystem->player, PlayerAvatar_GetFacingDir(fieldSystem->player));
+    FieldSystem_CreateTask(fieldSystem, menuTask, 0);
+    return 1;
+}
+
+#ifdef MENU_HOST
+#include MENU_HOST
+#else
+// ==== the host for the original game, next to our other features ====================
+#include "menu.h"
+#include "items.h"
+#include "rules.h"
+
+static MenuBox box VP_SECTION(".vpshared");
+
+enum { MON_RULES_MARK = 114 };
+static int isDead(BoxMon* mon) { return BoxPokemon_GetValue(mon, MON_RULES_MARK, 0) == RULES_DEAD; }
+
+static int levelCap(void)
+{
+    const VpHeader* items = (const VpHeader*)VP_ITEMS_BASE;
+    if (!(((const VpCoreShared*)VP_CORE_SHARED)->enabled & (1u << VP_ID_ITEMS))
+        || items->magic != VP_MAGIC || items->id != VP_ID_ITEMS) return MAX_LEVEL;
+    return ITEMS_LEVEL_CAP();
+}
+
+static const char* noCapMessage(void)
+{
+    return "There is no level cap right now, so\nnobody was changed.|You can set a level cap in the\nemulator's Platinum features.";
+}
+
+static int repelIsOn(void) { return box.repel; }
+static void setRepel(int on) { box.repel = on; }
 
 // ---- a route that the soul link rules closed ------------------------------------
 // Their struct, or 0 if they're off or haven't started in this save
@@ -994,94 +1305,16 @@ done:
     END_STEPS;
 }
 
-// ---- the menu itself -------------------------------------------------------------
-enum { REPEL, HEAL, PC, STATUS, HAPPINESS, ROTOM, LEVEL, RELEARN, EVOLVE, REOPEN };
-
-// Places with a party of their own, or where the game notes which of the party does what
-static int isBlockedHere(void)
-{
-    const int map = field->location[0];
-    return (map >= 326 && map <= 331) || map == 493 || (map >= 559 && map <= 565) || map == MAP_AMITY_SQUARE
-        || SystemFlag_CheckInPalPark(SaveData_GetVarsFlags(field->save)) || FieldSystem_IsInBattleTowerSalon(field);
-}
-
-static int runMenu(void)
-{
-    static uint8_t cursor;
-    int cap;
-    STEPS;
-    MapObjectMan_PauseAllMovement(field->mapObjects);
-    NEXT_FRAME;         // Select closes the menu too, and this one opened it
-    if (isBlockedHere())
-    {
-        begin("The quick menu can't be used here.");
-        WAIT(say());
-        goto done;
-    }
-    for (;;)
-    {
-        beginList(11);
-        add(box.repel ? "Infinite Repel: on" : "Infinite Repel: off", REPEL);
-        add("Heal the party", HEAL);
-        add("PC", PC);
-        add("Give a status", STATUS);
-        add("Max happiness", HAPPINESS);
-        if (findRotoms()) add("Change Rotom's form", ROTOM);
-        cap = levelCap();
-        begin("Level all to ");
-        if (cap < MAX_LEVEL) putNumber(cap);
-        else put("cap");
-        addEntry(LEVEL);
-        add("Relearn a move", RELEARN);
-        add("Evolve", EVOLVE);
-        if (rules()) add("Reopen this route", REOPEN);
-        add("Close", CANCEL);
-        WAIT(chooseFrom(16, &cursor));
-        if (list.chosen == CANCEL) break;
-        else if (list.chosen == REPEL)
-        {
-            box.repel = !box.repel;
-            Sound_PlayEffect(SOUND_REPEL);
-        }
-        else if (list.chosen == HEAL) WAIT(healParty());
-        else if (list.chosen == PC) WAIT(usePC());
-        else if (list.chosen == STATUS) WAIT(giveStatus());
-        else if (list.chosen == HAPPINESS) WAIT(maxHappiness());
-        else if (list.chosen == ROTOM) WAIT(changeRotom());
-        else if (list.chosen == LEVEL) WAIT(levelAll());
-        else if (list.chosen == RELEARN) WAIT(relearnMove());
-        else if (list.chosen == EVOLVE) WAIT(pickAndEvolve());
-        else if (list.chosen == REOPEN) WAIT(reopenRoute());
-    }
-done:
-    MapObjectMan_UnpauseAllMovement(field->mapObjects);
-    END_STEPS;
-}
-
-static int menuTask(Task* t)
-{
-    task = t;
-    field = FieldTask_GetFieldSystem(t);
-    return runMenu();
-}
+static void addHostEntry(void) { if (rules()) add("Reopen this route", HOST); }
+static int runHostEntry(void) { return reopenRoute(); }
+static int isBlockedByHost(void) { return 0; }
+static void hostOpened(void) {}
 
 // ---- where the game comes by --------------------------------------------------------
 static int onFieldInput(const void* input, Field* fieldSystem)
 {
-    int state;
-    if (FieldInput_Process(input, fieldSystem)) return 1;
-    if (fieldSystem->task) return 0;        // the Distortion World may have started one all the same
     // Select does nothing here in the original
-    if (!(pressedKeys & KEY_SELECT) || (heldKeys & (KEY_A | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_START))) return 0;
-    state = PlayerAvatar_GetPlayerMoveState(fieldSystem->player);
-    if ((state != MOVE_STATE_NONE && state != MOVE_STATE_END) || !FieldSystem_IsInValidLocation(fieldSystem)
-        || !Party_GetCurrentCount(SaveData_GetParty(fieldSystem->save))) return 0;
-    // From here on as the X menu does it
-    Sound_PlayEffect(SOUND_OPEN);
-    if (PlayerAvatar_CheckForceStopMovement(fieldSystem->player) == 1)
-        PlayerAvatar_ForceStopMovement(fieldSystem->player, PlayerAvatar_GetFacingDir(fieldSystem->player));
-    FieldSystem_CreateTask(fieldSystem, menuTask, 0);
-    return 1;
+    return FieldInput_Process(input, fieldSystem) || openMenu(fieldSystem, KEY_SELECT);
 }
 VP_CALL(0x0203D0B2, VP_STATIC, 0x021D1DA4, onFieldInput);       // in HandleFieldInput
 
@@ -1094,3 +1327,4 @@ VP_CALL(0x02240DC6, 6, 0x0202D9D8, noRepel);    // in the two places that look f
 VP_CALL(0x02241452, 6, 0x0202D9D8, noRepel);
 
 VP_FEATURE(VP_ID_MENU, &box, sizeof(box), 0, 0, 0);
+#endif
