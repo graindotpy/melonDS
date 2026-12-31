@@ -5,7 +5,9 @@
 //
 // It is one of the game's own field tasks, like the X menu. So it can't open in a
 // battle, a conversation or a scene, and nothing else goes on while it is open.
-// The party screen, PC, move and evolution screens in it are the game's own.
+// The PC, move and evolution screens in it are the game's own. Pokemon are picked from
+// a list on the map, which goes from the party on to the boxes and comes back after
+// each one. One from a box is worked on in a copy, see picked() and putBack().
 //
 // What depends on where the menu lives is at the end, behind the few functions under
 // "the host". A build with MENU_HOST defined takes them from that file instead, so that
@@ -28,10 +30,23 @@ typedef struct
     void* more[6];
     void* mapObjects;
     void* player;
+    void* rest[5];
+    void* mapPropAnimations;
 } Field;
 typedef struct { uint32_t words[4]; } Window;
 typedef struct { void* choices; Window* window; uint8_t font, columns, rows, flags; } MenuTemplate;
 typedef struct { uint8_t layer, left, top, width, height, palette; uint16_t tile; } WindowTemplate;
+typedef struct
+{
+    const void* choices;
+    void *onMove, *onPrint;
+    Window* window;
+    uint16_t count, rows;
+    uint8_t headerX, textX, cursorX, y : 4, color : 4, back : 4, shadow : 4, padding;
+    uint16_t letterSpacing : 3, lineSpacing : 4, pager : 2, font : 6, cursorKind : 1;
+    void* parent;
+} ListMenuTemplate;
+_Static_assert(sizeof(ListMenuTemplate) == 0x20, "ListMenuTemplate");
 typedef struct { void* save; int mode; int journal; } StorageSession;
 typedef struct { uint16_t move; uint8_t shards[4]; uint32_t location; } TutorMove;
 typedef struct
@@ -45,11 +60,11 @@ typedef struct
 enum
 {
     HEAP_APPLICATION = 3, HEAP_FIELD = 11, HEAP_EVOLUTION = 73, HEAP_EVOLUTION_SIZE = 0x30000,
-    KEY_A = 1, KEY_B = 2, KEY_SELECT = 4, KEY_START = 8, KEY_R = 0x100, KEY_L = 0x200, KEY_X = 0x400, KEY_Y = 0x800,
+    KEY_A = 1, KEY_B = 2, KEY_SELECT = 4, KEY_START = 8, KEY_RIGHT = 0x10, KEY_LEFT = 0x20, KEY_R = 0x100, KEY_L = 0x200, KEY_X = 0x400, KEY_Y = 0x800,
     MOVE_STATE_NONE = 0, MOVE_STATE_END = 3,
     LAYER = 3, FRAME_TILE = 1024 - 30 - 9, FRAME_PALETTE = 11, TEXT_PALETTE = 12, MESSAGE_TILE = 567,
     FONT_MESSAGE = 1, NOTHING_CHOSEN = -1, CANCEL = -2,
-    PARTY = 6, NO_SLOT = 7, BOXES = 18, BOX_SIZE = 30, MOVES = 4, MAX_LEVEL = 100, MAX_HAPPINESS = 255, MAX_EVOLUTIONS = 7,
+    PARTY = 6, BOXES = 18, BOX_SIZE = 30, MOVES = 4, MAX_LEVEL = 100, MAX_HAPPINESS = 255, MAX_EVOLUTIONS = 7,
     MOVES_END = 0xFFFF, MAX_OLD_MOVES = 80, TUTOR_MOVES = 38, SPECIES_COUNT = 493, SPECIES_SHAYMIN = 492, SPECIES_ROTOM = 479, ROTOM_FORMS = 6,
 
     MON_SPECIES = 5, MON_EXP = 8, MON_HAPPINESS = 9, MON_ABILITY = 10, MON_MOVE1 = 54, MON_MOVE1_PP = 58, MON_MOVE1_PP_UPS = 62,
@@ -118,6 +133,14 @@ enum
 #define Menu_New                    ((void* (*)(const MenuTemplate*, uint8_t, uint8_t, uint8_t, uint8_t, uint32_t))VP_FN(0x02001AF4))
 #define Menu_Free                   ((void (*)(void*, uint8_t*))VP_FN(0x02001BC4))
 #define Menu_ProcessInputWithSound  ((int (*)(void*, uint16_t))VP_FN(0x02001C94))
+#define ListMenu_New                ((void* (*)(const ListMenuTemplate*, uint16_t, uint16_t, uint8_t))VP_FN(0x0200112C))
+#define ListMenu_ProcessInput       ((int (*)(void*))VP_FN(0x02001288))
+#define ListMenu_Free               ((void (*)(void*, uint16_t*, uint16_t*))VP_FN(0x02001384))
+#define ListMenu_GetListAndCursorPos ((void (*)(void*, uint16_t*, uint16_t*))VP_FN(0x020014DC))
+#define Window_FillTilemap          ((void (*)(Window*, uint8_t))VP_FN(0x0201ADA4))
+#define Text_AddPrinterWithParams   ((uint8_t (*)(Window*, uint32_t, const String*, uint32_t, uint32_t, uint32_t, void*))VP_FN(0x0201D738))
+#define PCBoxes_BufferBoxName       ((void (*)(void*, uint32_t, String*))VP_FN(0x02079AF4))
+#define BoxPokemon_GetLevel         ((uint32_t (*)(BoxMon*))VP_FN(0x02075B40))
 #define Menu_MakeYesNoChoice        ((void* (*)(void*, const WindowTemplate*, uint16_t, uint8_t, uint32_t))VP_FN(0x02002100))
 #define Menu_ProcessInputAndHandleExit ((int (*)(void*, uint32_t))VP_FN(0x02002114))
 #define FieldMessage_LoadTextPalettes ((void (*)(int, uint32_t))VP_FN(0x0205D8CC))
@@ -137,6 +160,11 @@ enum
 #define SaveData_GetVarsFlags       ((void* (*)(void*))VP_FN(0x020507E4))
 #define SaveData_SetFullSaveRequired ((void (*)(void))VP_FN(0x02024804))
 #define FieldSystem_OpenPokemonStorage ((void (*)(Field*, StorageSession*))VP_FN(0x0203D754))
+#define FieldSystem_UnloadAnimation ((void (*)(Field*, uint8_t))VP_FN(0x021D4D68))
+#define FieldSystem_LoadPCAnimation ((void (*)(Field*, uint8_t))VP_FN(0x02247078))
+#define FieldSystem_PlayPCBootUpAnimation ((void (*)(Field*, uint8_t))VP_FN(0x022470E8))
+#define MapPropOneShotAnimationManager_IsAnimationLoopFinished ((int (*)(void*, int))VP_FN(0x021D42F0))
+#define MapPropOneShotAnimationManager_GetAnimation ((void* (*)(void*, int))VP_FN(0x021D4040))
 #define FieldTask_OpenMailbox       ((void (*)(Task*))VP_FN(0x020736D8))
 #define FieldTask_OpenPCHallOfFameScreen ((void* (*)(Field*))VP_FN(0x0203E244))
 #define CapsuleMenu_StartFieldTask  ((void (*)(Task*, void*))VP_FN(0x020980DC))
@@ -145,8 +173,6 @@ enum
 #define SaveData_GetSealCase        ((void* (*)(void*))VP_FN(0x0202CA1C))
 #define SealCase_CountUniqueSeals   ((int (*)(void*))VP_FN(0x0202CBA8))
 #define SystemFlag_CheckGameCompleted ((int (*)(void*))VP_FN(0x0206A954))
-#define FieldSystem_OpenPartyMenu_SelectPokemon ((void* (*)(int, Field*))VP_FN(0x0203D3C0))
-#define PartyMenu_GetSelectedSlot   ((int (*)(void*))VP_FN(0x0203D408))
 #define FieldSystem_OpenMoveReminderMenu ((void (*)(Field*, MoveReminder*))VP_FN(0x0203E284))
 #define PokemonSummaryScreen_ShowContestData ((int (*)(void*))VP_FN(0x0208C324))
 #define FieldSystem_OpenSummaryScreenTeachMove ((void* (*)(int, Field*, uint16_t, uint16_t))VP_FN(0x0203E63C))
@@ -240,11 +266,20 @@ static void putChars(const uint16_t* s)
     while (*s != 0xFFFF) putChar(*s++);
 }
 
-static void putName(Mon* mon)
+// What follows begins this many pixels from the left
+static void putColumn(int x)
+{
+    putChar(0xFFFE);
+    putChar(0x0203);
+    putChar(1);
+    putChar(x);
+}
+
+static void putName(BoxMon* mon)        // a party Pokemon begins with its boxed form
 {
     uint16_t name[12];
     name[0] = 0xFFFF;
-    Pokemon_GetValue(mon, MON_NICKNAME, name);
+    BoxPokemon_GetValue(mon, MON_NICKNAME, name);
     name[11] = 0xFFFF;
     putChars(name);
 }
@@ -403,26 +438,6 @@ static int backToMap(void)
     END_STEPS;
 }
 
-static int slot;
-
-static void* party(void) { return SaveData_GetParty(field->save); }
-static Mon* picked(void) { return Party_GetPokemonBySlotIndex(party(), slot); }
-
-// From the map to the party screen, and stays there. The answer is in `slot`: -1 for none.
-static int pickMon(void)
-{
-    static void* screen;
-    STEPS;
-    WAIT(leaveMap());
-    screen = FieldSystem_OpenPartyMenu_SelectPokemon(0, field);
-    NEXT_FRAME;
-    WAIT(!FieldSystem_IsRunningApplication(field));
-    slot = PartyMenu_GetSelectedSlot(screen);
-    Heap_Free(screen);
-    if (slot >= Party_GetCurrentCount(party())) slot = -1;
-    END_STEPS;
-}
-
 // ---- Pokemon ---------------------------------------------------------------
 static uint32_t get(Mon* mon, int what) { return Pokemon_GetValue(mon, what, 0); }
 static void set(Mon* mon, int what, uint32_t value) { Pokemon_SetValue(mon, what, &value); }
@@ -434,6 +449,46 @@ static int mayChangeBox(BoxMon* mon)
         && !isDead(mon);
 }
 static int mayChange(Mon* mon) { return mayChangeBox(mon); }     // a party Pokemon begins with its boxed form
+
+// Where the picked one is: a place in the party, or PARTY and more for one in the
+// boxes, counted through. -1 for none.
+static int slot;
+static uint8_t outOfBox[0xEC] __attribute__((aligned(4)));      // the picked one, if it's from a box
+
+static void* party(void) { return SaveData_GetParty(field->save); }
+
+static BoxMon* monAt(int place)
+{
+    if (place < PARTY) return Party_GetPokemonBySlotIndex(party(), place);
+    place -= PARTY;
+    return PCBoxes_GetBoxMonAt(SaveData_GetPCBoxes(field->save), place / BOX_SIZE, place % BOX_SIZE);
+}
+
+static Mon* picked(void) { return slot < PARTY ? monAt(slot) : (Mon*)outOfBox; }
+
+static void pick(int place)
+{
+    slot = place;
+    if (slot >= PARTY) Pokemon_FromBoxPokemon(monAt(slot), outOfBox);
+}
+
+// Has to follow every change to picked(). Nothing else may touch the boxes while this
+// menu is open, but if something did, that is what counts.
+static void putBack(void)
+{
+    enum { BOX_MON_WORDS = 0x88 / 4 };
+    uint32_t* there;
+    int i, different = 0;
+    if (slot < PARTY) return;
+    there = monAt(slot);
+    if (there[0] != ((uint32_t*)outOfBox)[0] || isDead(there)) return;
+    for (i = 0; i < BOX_MON_WORDS; i++)
+    {
+        different |= there[i] ^ ((uint32_t*)outOfBox)[i];
+        there[i] = ((uint32_t*)outOfBox)[i];
+    }
+    if (different) SaveData_SetFullSaveRequired();
+}
 
 static int healParty(void)
 {
@@ -460,6 +515,277 @@ static int healParty(void)
     END_STEPS;
 }
 
+// What it would evolve into now, by levelling up. Some depend on the time of day. So what was
+// asked about, or checked, is kept here and is what happens, however long the answer takes.
+static int evolutionType, evolutionTarget;
+
+static int evolutionOf(Mon* mon)
+{
+    evolutionType = 0;
+    evolutionTarget = Pokemon_GetEvolutionTargetSpecies(party(), mon, 0, MapHeader_GetMapEvolutionMethod(field->location[0]),
+        &evolutionType);
+    return evolutionTarget;
+}
+
+// ---- picking a Pokemon ---------------------------------------------------------
+// A list with a page for the ones that something can be done with, where that is worth
+// a page, one for the party and one for each box that isn't empty.
+enum { EVERYONE, EVOLVES, ROTOMS };                                     // who is on the first page
+enum { NOTHING, EVOLUTION, HAPPINESS_NOW, STATUS_NOW, FORM_NOW };       // what stands behind the level
+enum { FOUND_PAGE, PARTY_PAGE, BOX_PAGE, PAGES = BOX_PAGE + BOXES };
+enum { MAX_FOUND = 200 };
+
+static uint16_t found[MAX_FOUND], foundTarget[MAX_FOUND];       // the places, and what they evolve into
+static int foundCount;
+static uint32_t usedBoxes;
+
+static struct { uint8_t first, behind, onlyFirst, onlyParty, page, looked; uint16_t top, cursor; } picking;
+static Window titleWindow;
+
+static const char* const rotomForms[] = { "Normal Rotom", "Heat Rotom", "Wash Rotom", "Frost Rotom", "Fan Rotom", "Mow Rotom" };
+
+static int isRotom(BoxMon* mon) { return BoxPokemon_GetValue(mon, MON_SPECIES, 0) == SPECIES_ROTOM && mayChangeBox(mon); }
+
+// Fills the above. Empty places have neither a personality nor a checksum, which saves
+// taking off the encryption.
+static int lookThrough(int first)
+{
+    enum { PER_FRAME = 40, AN_EVOLUTION = 8 };
+    static uint8_t copy[0xEC] __attribute__((aligned(4)));
+    static int i;
+    int work = 0;
+    STEPS;
+    foundCount = usedBoxes = 0;
+    for (i = 0; i < PARTY + BOXES * BOX_SIZE; i++)
+    {
+        const uint32_t* mon;
+        int target = 0;
+        if (i < PARTY && i >= Party_GetCurrentCount(party())) continue;
+        mon = monAt(i);
+        if (!mon[0] && !(mon[1] >> 16)) continue;
+        if (i >= PARTY) usedBoxes |= 1u << (i - PARTY) / BOX_SIZE;
+        if (first == EVERYONE || foundCount == MAX_FOUND) continue;
+        work++;
+        if (first == EVOLVES && mayChangeBox((BoxMon*)mon))
+        {
+            work += AN_EVOLUTION;
+            if (i < PARTY) target = evolutionOf((Mon*)mon);
+            else
+            {
+                Pokemon_FromBoxPokemon((BoxMon*)mon, copy);
+                target = evolutionOf(copy);
+            }
+        }
+        if (target || (first == ROTOMS && isRotom((BoxMon*)mon)))
+        {
+            foundTarget[foundCount] = target;
+            found[foundCount++] = i;
+        }
+        if (work >= PER_FRAME) NEXT_FRAME;
+    }
+    END_STEPS;
+}
+
+// The picked one again, after what was done with it. The others stay as they are, and
+// looking through full boxes takes seconds.
+static void lookAgain(void)
+{
+    int i;
+    if (picking.first != EVOLVES) return;
+    for (i = 0; i < foundCount && found[i] != slot; i++) {}
+    if (i == foundCount) return;
+    foundTarget[i] = evolutionOf(picked());
+    if (foundTarget[i]) return;
+    for (foundCount--; i < foundCount; i++)
+    {
+        found[i] = found[i + 1];
+        foundTarget[i] = foundTarget[i + 1];
+    }
+}
+
+static void beginPicking(int first, int behind)
+{
+    picking.first = first;
+    picking.behind = behind;
+    picking.onlyFirst = first == ROTOMS;
+    picking.onlyParty = behind == STATUS_NOW;       // in a box they have none
+    picking.page = first == EVERYONE ? PARTY_PAGE : FOUND_PAGE;
+    picking.top = picking.cursor = picking.looked = 0;
+}
+
+static int isPage(int page)
+{
+    if (page == FOUND_PAGE) return foundCount != 0;
+    if (picking.onlyFirst) return 0;
+    return page == PARTY_PAGE || (!picking.onlyParty && (usedBoxes >> (page - BOX_PAGE) & 1));
+}
+
+static void turnPage(int step)
+{
+    do picking.page = (picking.page + PAGES + step) % PAGES; while (!isPage(picking.page));
+    picking.top = picking.cursor = 0;
+}
+
+static void putStatus(uint32_t status)
+{
+    if (status & 7) put("asleep");
+    else if (status & 0x88) put("poisoned");
+    else if (status & 0x10) put("burned");
+    else if (status & 0x20) put("frozen");
+    else if (status & 0x40) put("paralyzed");
+}
+
+static void addMon(int place)
+{
+    enum { LEVEL_X = 82, BEHIND_X = 128 };
+    BoxMon* mon = monAt(place);
+    int i;
+    begin("");
+    putName(mon);
+    putColumn(LEVEL_X);
+    if (BoxPokemon_GetValue(mon, MON_IS_EGG, 0)) put("Egg");
+    else
+    {
+        put("Lv. ");
+        putNumber(BoxPokemon_GetLevel(mon));
+        putColumn(BEHIND_X);
+        if (isDead(mon)) put("dead");
+        else if (picking.behind == HAPPINESS_NOW)
+        {
+            putNumber(BoxPokemon_GetValue(mon, MON_HAPPINESS, 0));
+            put("/255");
+        }
+        else if (picking.behind == STATUS_NOW) putStatus(Pokemon_GetValue(mon, MON_STATUS, 0));
+        else if (picking.behind == FORM_NOW) put(rotomForms[BoxPokemon_GetValue(mon, MON_FORM, 0) % ROTOM_FORMS]);
+        else if (picking.behind == EVOLUTION)
+            for (i = 0; i < foundCount; i++) if (found[i] == place) putSpecies(foundTarget[i]);
+    }
+    addEntry(place);
+}
+
+static void printTitle(Window* window)
+{
+    enum { HINT_X = 112, NO_TRANSFER = 0xFF };
+    String* string;
+    if (picking.page == FOUND_PAGE) begin(picking.first == EVOLVES ? "Can evolve now" : "Rotom");
+    else if (picking.page == PARTY_PAGE) begin("Party");
+    else
+    {
+        string = String_Init(24, HEAP_FIELD);
+        PCBoxes_BufferBoxName(SaveData_GetPCBoxes(field->save), picking.page - BOX_PAGE, string);
+        begin("");
+        putChars(String_GetData(string));
+        String_Free(string);
+    }
+    if (!picking.onlyFirst && !picking.onlyParty)
+    {
+        putColumn(HINT_X);
+        put("Left/Right: boxes");
+    }
+    string = makeString();
+    Window_FillTilemap(window, 0xFF);       // two pixels of the white in each
+    Text_AddPrinterWithParams(window, FONT_MESSAGE, string, 4, 0, NO_TRANSFER, 0);
+    String_Free(string);
+    Window_ScheduleCopyToVRAM(window);
+}
+
+static void closeWindow(Window* window)
+{
+    Window_EraseStandardFrame(window, 0);
+    Window_Remove(window);
+}
+
+// The picked one is in `slot`, or -1. Call beginPicking() before the first time only, and the
+// list opens where it was.
+static int pickMon(void)
+{
+    enum { WIDTH = 27, LEFT = 31 - WIDTH, ROWS = 8, TITLE_TILE = MESSAGE_TILE - WIDTH * 2, LIST_TILE = TITLE_TILE - WIDTH * ROWS * 2 };
+    static int turned;
+    static ListMenuTemplate t;      // the rest of it stays 0
+    uint16_t top, cursor;
+    int i;
+    STEPS;
+    if (picking.looked) lookAgain();
+    else WAIT(lookThrough(picking.first));
+    picking.looked = 1;
+    if (!isPage(picking.page))
+    {
+        if (picking.onlyFirst) { slot = -1; goto done; }
+        picking.page = PARTY_PAGE;
+        picking.top = picking.cursor = 0;
+    }
+    do
+    {
+        beginList(picking.page == FOUND_PAGE ? foundCount : BOX_SIZE);
+        if (picking.page == FOUND_PAGE) for (i = 0; i < foundCount; i++) addMon(found[i]);
+        else if (picking.page == PARTY_PAGE) for (i = 0; i < Party_GetCurrentCount(party()); i++) addMon(i);
+        else for (i = 0; i < BOX_SIZE; i++)
+        {
+            const int place = PARTY + (picking.page - BOX_PAGE) * BOX_SIZE + i;
+            if (BoxPokemon_GetValue(monAt(place), MON_EXISTS, 0)) addMon(place);
+        }
+        // There may be fewer than last time
+        i = picking.top + picking.cursor;
+        if (i >= list.count) i = list.count - 1;
+        if (picking.top + ROWS > list.count) picking.top = list.count > ROWS ? list.count - ROWS : 0;
+        picking.cursor = i - picking.top;
+
+        LoadStandardWindowGraphics(field->bgConfig, LAYER, FRAME_TILE, FRAME_PALETTE, 1, HEAP_FIELD);
+        Window_Add(field->bgConfig, &titleWindow, LAYER, LEFT, 1, WIDTH, 2, TEXT_PALETTE, TITLE_TILE);
+        Window_DrawStandardFrame(&titleWindow, 1, FRAME_TILE, FRAME_PALETTE);
+        printTitle(&titleWindow);
+        i = list.count < ROWS ? list.count : ROWS;
+        Window_Add(field->bgConfig, &list.window, LAYER, LEFT, 5, WIDTH, i * 2, TEXT_PALETTE, LIST_TILE);
+        Window_DrawStandardFrame(&list.window, 1, FRAME_TILE, FRAME_PALETTE);
+        t.choices = list.strings;
+        t.window = &list.window;
+        t.count = list.count;
+        t.rows = ROWS;
+        t.textX = 10;
+        t.color = 1;
+        t.back = 15;
+        t.shadow = 2;
+        t.font = FONT_MESSAGE;
+        list.menu = ListMenu_New(&t, picking.top, picking.cursor, HEAP_FIELD);
+        Bg_ScheduleTilemapTransfer(field->bgConfig, LAYER);
+        NEXT_FRAME;     // the button that led here doesn't count
+        for (;;)
+        {
+            turned = 0;
+            list.chosen = ListMenu_ProcessInput(list.menu);
+            if (list.chosen == NOTHING_CHOSEN && (pressedKeys & openKeys)) list.chosen = CANCEL;
+            ListMenu_GetListAndCursorPos(list.menu, &top, &cursor);
+            if (top != picking.top || cursor != picking.cursor) Sound_PlayEffect(SOUND_CHOICE);
+            picking.top = top;
+            picking.cursor = cursor;
+            if (list.chosen != NOTHING_CHOSEN) break;
+            if (pressedKeys & (KEY_LEFT | KEY_RIGHT))
+            {
+                const int page = picking.page;
+                turnPage(pressedKeys & KEY_LEFT ? -1 : 1);
+                if (picking.page != page) { turned = 1; break; }
+                picking.top = top;
+                picking.cursor = cursor;
+            }
+            NEXT_FRAME;
+        }
+        Sound_PlayEffect(SOUND_CHOICE);
+        ListMenu_Free(list.menu, 0, 0);
+        StringList_Free(list.strings);
+        closeWindow(&list.window);
+        closeWindow(&titleWindow);
+        list.menu = 0;
+        Bg_ScheduleTilemapTransfer(field->bgConfig, LAYER);
+    }
+    while (turned);
+    if (list.chosen == CANCEL) slot = -1;
+    else pick(list.chosen);
+done:
+    END_STEPS;
+}
+
+static void refuse(void) { begin("That won't work on an Egg\nor a Pok#mon that has died."); }
+
 // ---- status conditions ------------------------------------------------------
 enum { NO_STATUS = 0, POISON = 8, BURN = 0x10, FREEZE = 0x20, PARALYSIS = 0x40, BAD_POISON = 0x80, SLEEP = 1 };
 
@@ -479,15 +805,12 @@ static int isImmune(Mon* mon, int status)
     return 0;
 }
 
-static int giveStatus(void)
+static int giveStatusTo(void)
 {
     static uint8_t cursor, turns;
     static int status;
     int i;
     STEPS;
-    WAIT(pickMon());
-    WAIT(backToMap());
-    if (slot < 0) goto done;
     if (!mayChange(picked()) || !get(picked(), MON_HP))
     {
         begin("That won't work on an Egg\nor a fainted Pok#mon.");
@@ -550,48 +873,52 @@ done:
     END_STEPS;
 }
 
+static int giveStatus(void)
+{
+    STEPS;
+    beginPicking(EVERYONE, STATUS_NOW);
+    for (;;)
+    {
+        WAIT(pickMon());
+        if (slot < 0) break;
+        WAIT(giveStatusTo());
+    }
+    END_STEPS;
+}
+
 // ---- happiness -----------------------------------------------------------------
 static int maxHappiness(void)
 {
     STEPS;
-    WAIT(pickMon());
-    WAIT(backToMap());
-    if (slot < 0) goto done;
-    // For an Egg, the same number says how long it takes to hatch
-    if (!mayChange(picked())) begin("That won't work on an Egg\nor a Pok#mon that has died.");
-    else
+    beginPicking(EVERYONE, HAPPINESS_NOW);
+    for (;;)
     {
-        begin("");
-        putName(picked());
-        if (get(picked(), MON_HAPPINESS) == MAX_HAPPINESS) put(" is already\nas happy as can be.");
+        WAIT(pickMon());
+        if (slot < 0) break;
+        // For an Egg, the same number says how long it takes to hatch
+        if (!mayChange(picked())) refuse();
         else
         {
-            set(picked(), MON_HAPPINESS, MAX_HAPPINESS);
-            Sound_PlayEffect(SOUND_HEAL);
-            put(" is as happy\nas can be now.");
+            begin("");
+            putName(picked());
+            if (get(picked(), MON_HAPPINESS) == MAX_HAPPINESS) put(" is already\nas happy as can be.");
+            else
+            {
+                set(picked(), MON_HAPPINESS, MAX_HAPPINESS);
+                putBack();
+                Sound_PlayEffect(SOUND_HEAL);
+                put(" is as happy\nas can be now.");
+            }
         }
+        WAIT(say());
     }
-    WAIT(say());
-done:
     END_STEPS;
 }
 
 // ---- Rotom's forms ---------------------------------------------------------------
 // As the appliances in Rotom's room do it: each form brings a move, which takes the
 // place of the last form's and goes when Rotom is normal again.
-static const char* const rotomForms[ROTOM_FORMS] = { "Normal Rotom", "Heat Rotom", "Wash Rotom", "Frost Rotom", "Fan Rotom", "Mow Rotom" };
 static const uint16_t rotomMoves[ROTOM_FORMS] = { 0, 315, 56, 59, 403, 437 };
-
-static int isRotom(Mon* mon) { return get(mon, MON_SPECIES) == SPECIES_ROTOM && mayChange(mon); }
-
-// How many can change, and the first of them in `slot`
-static int findRotoms(void)
-{
-    int i, count = 0;
-    for (i = Party_GetCurrentCount(party()) - 1; i >= 0; i--)
-        if (isRotom(Party_GetPokemonBySlotIndex(party(), i))) slot = i, count++;
-    return count;
-}
 
 // Whether it knows four moves and none of them is a form's, so that one has to go
 static int mustForget(Mon* mon)
@@ -605,25 +932,13 @@ static int mustForget(Mon* mon)
     return 1;
 }
 
-static int changeRotom(void)
+static int changeThisRotom(void)
 {
     static uint8_t cursor;
     static int form, forgotten;
     static void* screen;
     int i;
     STEPS;
-    if (findRotoms() > 1)
-    {
-        WAIT(pickMon());
-        WAIT(backToMap());
-        if (slot < 0) goto done;
-        if (!isRotom(picked()))
-        {
-            begin("That one can't change its form.");
-            WAIT(say());
-            goto done;
-        }
-    }
     beginList(ROTOM_FORMS + 1);
     for (i = 0; i < ROTOM_FORMS; i++) if (i != (int)get(picked(), MON_FORM)) add(rotomForms[i], i);
     add("Cancel", CANCEL);
@@ -642,7 +957,8 @@ static int changeRotom(void)
         WAIT(ask());
         if (!yes) goto unchanged;
         WAIT(leaveMap());
-        screen = FieldSystem_OpenSummaryScreenTeachMove(0, field, slot, rotomMoves[form]);
+        screen = FieldSystem_OpenSummaryScreenTeachMove(0, field, 0, rotomMoves[form]);
+        *(Mon**)screen = picked();      // it may be from a box. The screen itself starts later
         NEXT_FRAME;
         WAIT(!FieldSystem_IsRunningApplication(field));
         forgotten = PokemonSummary_GetSelectedMoveSlot(screen);
@@ -656,6 +972,7 @@ static int changeRotom(void)
         if (!yes) goto unchanged;
     }
     Pokemon_SetRotomForm(picked(), form, forgotten);
+    putBack();
     Pokedex_Capture(SaveData_GetPokedex(field->save), picked());    // it notes the form
     Sound_PlayEffect(SOUND_HEAL);
     begin("");
@@ -680,8 +997,51 @@ done:
     END_STEPS;
 }
 
+// With only one there is nothing to pick. Needs a look for ROTOMS that found some.
+static int changeRotom(void)
+{
+    STEPS;
+    if (foundCount == 1)
+    {
+        pick(found[0]);
+        WAIT(changeThisRotom());
+        goto done;
+    }
+    beginPicking(ROTOMS, FORM_NOW);
+    for (;;)
+    {
+        WAIT(pickMon());
+        if (slot < 0) break;
+        WAIT(changeThisRotom());
+    }
+done:
+    END_STEPS;
+}
+
 // ---- the PC ------------------------------------------------------------------
 static int isDistortionWorld(int map) { return map >= 573 && map <= 583; }
+
+// Before the mailbox shows a letter or the party, it puts away the picture of the PC that
+// it was opened at, and afterwards it turns that PC on again. Opened from here there is
+// no such PC, and the game would crash. So all of that only happens if there is one.
+enum { TAG_PC = 90 };
+static int atPC;
+
+static void putPCAway(Field* fieldSystem, uint8_t tag)
+{
+    atPC = MapPropOneShotAnimationManager_GetAnimation(fieldSystem->mapPropAnimations, TAG_PC) != 0;
+    if (atPC) FieldSystem_UnloadAnimation(fieldSystem, tag);
+}
+VP_CALL(0x02073502, VP_STATIC, 0x021D4D68, putPCAway);
+
+static void loadPC(Field* fieldSystem, uint8_t tag) { if (atPC) FieldSystem_LoadPCAnimation(fieldSystem, tag); }
+VP_CALL(0x020734BC, VP_STATIC, 0x02247078, loadPC);
+
+static void startPC(Field* fieldSystem, uint8_t tag) { if (atPC) FieldSystem_PlayPCBootUpAnimation(fieldSystem, tag); }
+VP_CALL(0x020734C8, VP_STATIC, 0x022470E8, startPC);
+
+static int isPCOn(void* animations, int tag) { return !atPC || MapPropOneShotAnimationManager_IsAnimationLoopFinished(animations, tag); }
+VP_CALL(0x020734DE, VP_STATIC, 0x021D42F0, isPCOn);
 
 // The mailbox has its own list on the map, and comes back to it
 static int useMailbox(void)
@@ -804,18 +1164,6 @@ static int usePC(void)
 }
 
 // ---- evolutions that were missed ---------------------------------------------
-// Some depend on the time of day. So what was asked about, or checked, is kept here
-// and is what happens, however long the answer takes.
-static int evolutionType, evolutionTarget;
-
-static int evolutionOf(Mon* mon)
-{
-    evolutionType = 0;
-    evolutionTarget = Pokemon_GetEvolutionTargetSpecies(party(), mon, 0, MapHeader_GetMapEvolutionMethod(field->location[0]),
-        &evolutionType);
-    return evolutionTarget;
-}
-
 // The game's evolution screen for `slot`, into what evolutionOf() found last, with
 // the map already gone
 static int evolve(void)
@@ -841,15 +1189,21 @@ done:
 
 static int pickAndEvolve(void)
 {
-    static int none;
     STEPS;
-    WAIT(pickMon());
-    none = slot >= 0 && !(mayChange(picked()) && evolutionOf(picked()));
-    if (slot >= 0 && !none) WAIT(evolve());
-    WAIT(backToMap());
-    if (none)
+    beginPicking(EVOLVES, EVOLUTION);
+    for (;;)
     {
-        if (get(picked(), MON_IS_EGG)) begin("An Egg can't evolve.");
+        WAIT(pickMon());
+        if (slot < 0) break;
+        if (mayChange(picked()) && evolutionOf(picked()))
+        {
+            WAIT(leaveMap());
+            WAIT(evolve());
+            putBack();
+            WAIT(backToMap());
+            continue;
+        }
+        if (!mayChange(picked())) refuse();
         else
         {
             begin("");
@@ -938,12 +1292,12 @@ static int levelAll(void)
     if (boxed) SaveData_SetFullSaveRequired();
 
     Sound_PlayEffect(SOUND_HEAL);
-    begin("Done! Moves they skipped are under\nRelearn a move.");
+    begin("Done! Moves they skipped are under\nMoves and forms.");
     if (evolving)
     {
         put("|");
         putNumber(evolving);
-        put(" in the PC can evolve. Take them\nout and choose Evolve.");
+        put(" in the PC can evolve now. Choose\nEvolve to see who.");
     }
     WAIT(say());
 
@@ -1062,70 +1416,60 @@ __attribute__((noinline)) static void findOldMoves(Mon* mon)
     addOldMoves(mon, first, 0);
 }
 
-// What the move tutors of the whole region teach. Their tables go with the map, so this
-// notes them for the party before it leaves.
-enum { TUTOR_BYTES = (TUTOR_MOVES + 7) / 8 };
-static uint16_t tutorMoves[TUTOR_MOVES];
-static uint8_t tutorMasks[PARTY][TUTOR_BYTES];
-
-static void noteTutorMoves(void)
-{
-    int i, j;
-    for (i = 0; i < TUTOR_MOVES; i++) tutorMoves[i] = tutorTable[i].move;
-    for (i = 0; i < Party_GetCurrentCount(party()); i++)
-        for (j = 0; j < TUTOR_BYTES; j++) tutorMasks[i][j] = Pokemon_ReadMovesetMaskByte(Party_GetPokemonBySlotIndex(party(), i), j);
-}
-
-// The ones that the one in `slot` can learn and doesn't know, into the same list
+// What the move tutors of the whole region teach it, without what it knows, into the same list.
+// The game's tables for this go with the map.
 static void findTutorMoves(Mon* mon)
 {
     int i, j;
     oldMoveCount = 0;
     for (i = 0; i < TUTOR_MOVES; i++)
     {
-        int known = !(tutorMasks[slot][i / 8] >> (i % 8) & 1);
-        for (j = 0; j < MOVES; j++) known |= get(mon, MON_MOVE1 + j) == tutorMoves[i];
-        if (!known) oldMoves[oldMoveCount++] = tutorMoves[i];
+        const uint16_t move = tutorTable[i].move;
+        int known = !(Pokemon_ReadMovesetMaskByte(mon, i / 8) >> (i % 8) & 1);
+        for (j = 0; j < MOVES; j++) known |= get(mon, MON_MOVE1 + j) == move;
+        if (!known) oldMoves[oldMoveCount++] = move;
     }
     oldMoves[oldMoveCount] = MOVES_END;
 }
 
-static int learnMove(int fromTutor)
+static int learnMoves(int fromTutor)
 {
     static MoveReminder reminder;
-    static int none;
     STEPS;
-    if (fromTutor) noteTutorMoves();
-    WAIT(pickMon());
-    none = 0;
-    if (slot >= 0)
+    beginPicking(EVERYONE, NOTHING);
+    for (;;)
     {
-        none = !mayChange(picked());
-        if (!none)
+        WAIT(pickMon());
+        if (slot < 0) break;
+        if (!mayChange(picked()))
         {
-            if (fromTutor) findTutorMoves(picked());
-            else findOldMoves(picked());
-            none = !oldMoveCount;
+            refuse();
+            WAIT(say());
+            continue;
         }
-        if (!none)
+        if (fromTutor) findTutorMoves(picked());
+        else findOldMoves(picked());
+        if (!oldMoveCount)
         {
-            reminder.cursor = reminder.list = 0;
-            reminder.keptOldMove = reminder.slot = 0;
-            reminder.mon = picked();
-            reminder.trainer = SaveData_GetTrainerInfo(field->save);
-            reminder.options = SaveData_GetOptions(field->save);
-            reminder.moves = oldMoves;
-            reminder.tutor = 1;     // as the game does it for its Move Reminder: a list to pick from
-            FieldSystem_OpenMoveReminderMenu(field, &reminder);
-            NEXT_FRAME;
-            WAIT(!FieldSystem_IsRunningApplication(field));
+            begin("");
+            putName(picked());
+            put(fromTutor ? " can't learn\nany tutor moves." : " has no move\nto remember.");
+            WAIT(say());
+            continue;
         }
-    }
-    WAIT(backToMap());
-    if (none)
-    {
-        begin(fromTutor ? "There is no tutor move it could\nlearn." : "There is no move it could\nremember.");
-        WAIT(say());
+        WAIT(leaveMap());
+        reminder.cursor = reminder.list = 0;
+        reminder.keptOldMove = reminder.slot = 0;
+        reminder.mon = picked();
+        reminder.trainer = SaveData_GetTrainerInfo(field->save);
+        reminder.options = SaveData_GetOptions(field->save);
+        reminder.moves = oldMoves;
+        reminder.tutor = !fromTutor;    // only the wording: 1 is "remember", 0 is "teach"
+        FieldSystem_OpenMoveReminderMenu(field, &reminder);
+        NEXT_FRAME;
+        WAIT(!FieldSystem_IsRunningApplication(field));
+        putBack();
+        WAIT(backToMap());
     }
     END_STEPS;
 }
@@ -1134,19 +1478,22 @@ static int movesAndForms(void)
 {
     enum { RELEARN, TUTOR, ROTOM };
     static uint8_t cursor;
+    static int fromTutor;
     STEPS;
     cursor = 0;
     for (;;)
     {
+        WAIT(lookThrough(ROTOMS));
         beginList(4);
         add("Relearn a move", RELEARN);
         add("Tutor moves", TUTOR);
-        if (findRotoms()) add("Change Rotom's form", ROTOM);
+        if (foundCount) add("Change Rotom's form", ROTOM);
         add("Back", CANCEL);
         WAIT(chooseFrom(16, &cursor));
+        fromTutor = list.chosen == TUTOR;       // the lists inside use `list` too
         if (list.chosen == CANCEL) break;
         else if (list.chosen == ROTOM) WAIT(changeRotom());
-        else WAIT(learnMove(list.chosen == TUTOR));
+        else WAIT(learnMoves(fromTutor));
     }
     END_STEPS;
 }

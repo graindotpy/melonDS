@@ -29,8 +29,8 @@ DEAD = 0xD1ED                   # the soul link rules' mark, guest/rules.h
 GYMS = {"Vanilla.Items": 1, "Vanilla.LevelCap": 1, "Vanilla.InfiniteCandies": 0, "Vanilla.TradeEvolutions": 1,
         "Vanilla.ReusableTMs": 0}
 CAP = 14                        # without a badge
-MAIN = ["Infinite Repel: off", "Heal the party", "PC", "Give a status", "Max happiness", "Level all to 14", "Relearn a move",
-        "Evolve", "Close"]
+MAIN = ["Infinite Repel: off", "Heal the party", "PC", "Give a status", "Max happiness", "Level all to 14",
+        "Edge party Exp.", "Moves and forms", "Evolve", "Close"]
 
 
 @functools.cache
@@ -134,7 +134,9 @@ class Player:
         self.game.run(6)
 
     def pick(self, start):
-        """The entry that begins like this"""
+        """The entry that begins like this, after leaving the list of Pokemon"""
+        if self.mons_open():
+            self.leave_mons()
         self.wait_list()
         want = next(i for i, c in enumerate(self.choices()) if c.startswith(start))
         cursor = self.cursor()
@@ -177,17 +179,49 @@ class Player:
         self.game.until("a screen", self.in_screen, 600)
         self.game.run(150)
 
-    def pick_mon(self, slot):
-        """In the party screen: two columns, the first on the left"""
-        self.wait_screen()
-        for _ in range(slot // 2):
-            self.game.press("down", 3, 12)
-        if slot % 2:
+    # The list of Pokemon: its pages are the ones that something can be done with, the
+    # party and the boxes
+    def mons_open(self): return self.var("titleWindow") != 0
+
+    def places(self):
+        """Who is on the page: places in the party, or 6 and more for the boxes"""
+        return [self.game.u32(self.var("list") + 8 * n + 4) for n in range(self.var("list", 24))]
+
+    def page(self): return self.game.u8(variables()["picking"] + 4)
+
+    def wait_mons(self):
+        self.game.until("the list of Pokemon", self.mons_open, 900)
+        self.game.run(6)
+
+    def pick_mon(self, place, page=None):
+        self.wait_mons()
+        if page is None:
+            page = 1 if place < 6 else 2 + (place - 6) // 30
+        for _ in range(20):
+            if self.page() == page:
+                break
             self.game.press("right", 3, 12)
-        self.game.press("a", 3, 12)
+        assert self.page() == page, "the page is there"
+        want = self.places().index(place)
+        for _ in range(60):
+            now = sum(struct.unpack("<2H", self.game.read(variables()["picking"] + 6, 4)))
+            if now == want:
+                break
+            self.game.press("down" if want > now else "up", 3, 6)
+        assert now == want, "the cursor is on it"
+        self.game.press("a", 3, 6)
+
+    def leave_mons(self):
+        self.wait_mons()
+        self.game.press("b", 3, 12)
+        self.game.until("the menu", lambda: self.list_open() and not self.mons_open(), 300)
 
     def close(self):
         self.wait_list()
+        if self.mons_open():
+            self.leave_mons()
+        if self.choices()[-1] == "Back":
+            self.pick("Back")
         self.pick("Close")
         self.game.until("walking", self.game.walking, 60)
 
@@ -325,7 +359,6 @@ class Status(unittest.TestCase):
         me.pick("Give")
         me.pick_mon(slot)
         for p in picks:
-            me.wait_list()
             me.pick(p)
         return me.through()
 
@@ -354,17 +387,15 @@ class Status(unittest.TestCase):
         me = Player()
         me.open()
         me.pick("Give")
-        me.wait_screen()
-        me.game.press("b", 3, 12)               # nobody
-        me.wait_list()
+        me.leave_mons()                         # nobody
         self.assertEqual(me.choices(), MAIN)
         me.pick("Give")
         me.pick_mon(1)
-        me.wait_list()
         me.pick("Sleep")
-        me.wait_list()
         me.pick("Cancel")
-        me.wait_list()
+        me.wait_mons()
+        self.assertEqual(me.places(), [0, 1, 2])
+        me.leave_mons()
         self.assertEqual(me.choices(), MAIN)
         self.assertEqual([me.get(me.mon(n), STATUS) for n in range(3)], [0] * 3)
 
@@ -395,9 +426,7 @@ class Happiness(unittest.TestCase):
         self.assertEqual([me.get(me.mon(n), FRIENDSHIP) for n in range(4)], [255, 255, 20, 0])
         self.assertEqual([me.game.read(me.mon(n), MON) for n in range(4)], want)
         me.pick("Max")
-        me.wait_screen()
-        me.game.press("b", 3, 12)               # nobody
-        me.wait_list()
+        me.leave_mons()                         # nobody
         self.assertEqual(me.choices(), MAIN)
 
         # It counts for evolving, and the game without features reads it from the save
@@ -441,6 +470,17 @@ class Rotom(unittest.TestCase):
         me.game.call("Pokemon_SetRotomForm", GUEST + 0xA00, form, slot)
         return me.game.read(GUEST + 0xA00, MON)
 
+    def change(self, me, form):
+        """From the first list or the one of moves and forms"""
+        if me.mons_open():
+            me.leave_mons()
+        me.wait_list()
+        if me.choices()[-1] == "Close":
+            me.pick("Moves")
+        me.pick("Change")
+        if form:
+            me.pick(form)
+
     def moves(self, me, slot=0): return [me.get(me.mon(slot), MOVE + n) for n in range(4)]
     def bytes(self, me): return [me.game.read(me.mon(n), MON) for n in range(me.count())]
 
@@ -450,11 +490,13 @@ class Rotom(unittest.TestCase):
         for party, want in (([me.make("STARLY", 5)], 0), ([egg, dead], 0), ([egg, dead, self.rotom(me, 84)], 1)):
             me.set_party(me.make("TURTWIG", 5), *party)
             me.open()
-            self.assertEqual(me.choices().count(self.ENTRY), want)
+            me.pick("Moves")
+            me.wait_list()
+            self.assertEqual(me.choices(), ["Relearn a move", "Tutor moves"] + [self.ENTRY] * want + ["Back"])
             me.close()
 
     def test_every_form(self):
-        """With the only one in the party there's no need to say which"""
+        """With only one there's no need to say which"""
         me = Player()
         want = self.rotom(me, self.THUNDER_SHOCK, self.ASTONISH)
         me.set_party(me.make("TURTWIG", 5), want)
@@ -462,7 +504,7 @@ class Rotom(unittest.TestCase):
         names = ["Normal"] + [name for name, _ in self.FORMS]
         now = 0
         for form in (1, 2, 3, 4, 5, 0, 5, 1, 0):
-            me.pick("Change")
+            self.change(me, None)
             me.wait_list()
             self.assertEqual(me.choices(), [n + " Rotom" for i, n in enumerate(names) if i != now] + ["Cancel"])
             me.pick(names[form])
@@ -478,8 +520,7 @@ class Rotom(unittest.TestCase):
 
         # The game without features reads it from the save
         me.open()
-        me.pick("Change")
-        me.pick("Wash")
+        self.change(me, "Wash")
         me.through()
         me.close()
         me.game.save()
@@ -494,19 +535,17 @@ class Rotom(unittest.TestCase):
         me.set_party(self.rotom(me, 84))
         before = self.bytes(me)
         me.open()
-        entries = me.choices()
-        me.pick("Change")
-        me.pick("Cancel")
+        self.change(me, "Cancel")
         me.wait_list()
-        self.assertEqual((me.choices(), self.bytes(me)), (entries, before))
+        self.assertIn(self.ENTRY, me.choices())
+        self.assertEqual(self.bytes(me), before)
 
     def test_only_its_own_move(self):
         """Back to normal it can't be left without a move"""
         me = Player()
         me.set_party(self.rotom(me, self.OVERHEAT, FORM=1))
         me.open()
-        me.pick("Change")
-        me.pick("Normal")
+        self.change(me, "Normal")
         me.through()
         self.assertEqual(self.moves(me), [self.THUNDER_SHOCK, 0, 0, 0])
 
@@ -523,9 +562,7 @@ class Rotom(unittest.TestCase):
         me.set_party(start)
         me.open()
 
-        def wash():
-            me.pick("Change")
-            me.pick("Wash")
+        def wash(): self.change(me, "Wash")
         wash()
         said = me.answer(False)
         self.assertIn("Hydro Pump", said)
@@ -545,8 +582,7 @@ class Rotom(unittest.TestCase):
         self.assertIn("Hydro Pump", me.through())
         self.assertEqual(self.bytes(me), [self.appliance(me, start, 2, 2)])
         self.assertEqual(self.moves(me), [84, 310, self.HYDRO_PUMP, 109])
-        me.pick("Change")                       # from now on one takes the other's place
-        me.pick("Mow")
+        self.change(me, "Mow")                  # from now on one takes the other's place
         me.through()
         self.assertEqual(self.moves(me), [84, 310, self.LEAF_STORM, 109])
 
@@ -558,8 +594,7 @@ class Rotom(unittest.TestCase):
         me.set_party(start)
         me.game.call("Pokemon_ResetMoveSlot", me.mon(0), self.CUT, 1)
         me.open()
-        me.pick("Change")
-        me.pick("Wash")
+        self.change(me, "Wash")
         me.answer(True)
         self.forget(me, 1)
         self.assertIn("Cut", me.answer(True))
@@ -570,28 +605,38 @@ class Rotom(unittest.TestCase):
         me = Player()
         me.set_party(self.rotom(me, 84), me.make("STARLY", 5), self.rotom(me, 84, 310),
                      self.rotom(me, 84, HP=0, RULES_MARK=DEAD), self.rotom(me, 84, IS_EGG=1))
-        before = self.bytes(me)
+        me.store(33, self.rotom(me, *self.FULL))
+        me.store(34, self.rotom(me, 84, RULES_MARK=DEAD))
+        before, boxed = self.bytes(me), [me.game.read(me.boxed(n), BOX_MON) for n in (33, 34)]
         me.open()
-        for slot in (1, 3, 4):
-            me.pick("Change")
-            me.pick_mon(slot)
-            self.assertIn("can't change", me.through())
-        me.pick("Change")
-        me.wait_screen()
-        me.game.press("b", 3, 12)               # nobody
-        me.wait_list()
-        self.assertEqual(self.bytes(me), before)
-        me.pick("Change")
-        me.pick_mon(2)
-        me.wait_list()
+        self.change(me, None)
+        me.wait_mons()
+        self.assertEqual(me.places(), [0, 2, 6 + 33])
+        me.game.press("right", 3, 12)           # there's only this page
+        self.assertEqual((me.page(), me.places()), (0, [0, 2, 6 + 33]))
+        me.pick_mon(2, page=0)
         me.pick("Fan")
         me.through()
         before[2] = self.appliance(me, before[2], 4)
         self.assertEqual(self.bytes(me), before)
 
+        # The one in the box needs the game's screen to forget a move
+        me.pick_mon(6 + 33, page=0)
+        me.pick("Wash")
+        self.assertIn("Hydro Pump", me.answer(True))
+        self.forget(me, 1)
+        self.assertIn("Astonish", me.answer(True))
+        me.through()
+        me.wait_mons()
+        self.assertEqual(sum(me.choices()[2].endswith(x) for x in ("Wash Rotom",)), 1)
+        self.assertEqual([me.get_boxed(33, MOVE + n) for n in range(4)], [84, self.HYDRO_PUMP, 271, 109])
+        self.assertEqual(me.get_boxed(33, FORM), 2)
+        self.assertEqual((self.bytes(me), me.game.read(me.boxed(34), BOX_MON)), (before, boxed[1]))
+        me.close()
+
 
 class PC(unittest.TestCase):
-    def test_all_four(self):
+    def test_boxes_and_items(self):
         me = Player()
         me.open()
         me.pick("PC")
@@ -604,6 +649,85 @@ class PC(unittest.TestCase):
             me.wait_list()
             self.assertEqual(me.choices()[-1], "Back", name)
         me.pick("Back")
+        me.close()
+
+    def test_mailbox(self):
+        """Away from a PC, reading a letter and giving it to somebody"""
+        me = Player()
+        game, mailbox = me.game, me.game.call("SaveData_GetMailbox", me.save)
+        me.open()
+        me.pick("PC")
+        me.pick("Mailbox")
+        self.assertIn("no Mail", me.through())
+        me.close()
+        letter = game.call("Mail_New", 11)
+        game.call("Mail_SetTrainerAndIconData", letter, 1, 0, me.save)
+        game.call("Mailbox_CopyMailToSlot", mailbox, 0, 0, letter)
+        game.call("Heap_Free", letter)
+        memory = game.free_memory()
+        for entry in (0, 2):                    # Read, Give
+            me.open()
+            me.pick("PC")
+            me.pick("Mailbox")
+            game.run(60)
+            game.press("a", 3, 120)
+            for _ in range(entry):
+                game.press("down", 3, 12)
+            game.press("a", 3, 12)
+            me.wait_screen()
+            if entry == 0:
+                game.press("b", 3, 60)
+            else:
+                game.press("a", 3, 60)          # the first in the party holds nothing
+            for _ in range(20):
+                if me.list_open():
+                    break
+                game.press("b", 3, 60)
+            self.assertEqual(me.choices()[4], "Mailbox")
+            me.close()
+            self.assertEqual(game.free_memory(), memory)
+        self.assertEqual(game.call("Mailbox_CountMail", mailbox, 0), 0, "given away")
+        self.assertEqual(me.get(me.mon(0), ITEM), enum("items")["ITEM_FLAME_MAIL"])
+
+    def test_ball_capsules(self):
+        me = Player()
+        me.open()
+        me.pick("PC")
+        me.pick("Ball")
+        self.assertIn("Seal", me.through())
+        me.close()
+        case = me.game.call("SaveData_GetSealCase", me.save)
+        me.game.call("SealCase_SetSealQuantity", me.game.call("SealCase_GetSealsObtained", case), 1, 5)
+        me.open()
+        me.pick("PC")
+        me.pick("Ball")
+        me.wait_screen()
+        for _ in range(20):
+            if me.list_open():
+                break
+            me.game.press("b", 3, 60)
+        self.assertEqual(me.choices()[5], "Ball Capsules")
+        me.close()
+
+    def test_hall_of_fame(self):
+        me = Player()
+        game = me.game
+        game.call("SystemFlag_SetGameCompleted", me.flags)
+        hall = game.call("SaveData_HallOfFame", me.save, 4, GUEST + 0x900)
+        game.call("HallOfFame_Init", hall)
+        game.write(GUEST + 0x910, struct.pack("<4I", 9, 5, 6, 2))
+        game.call("HallOfFame_AddEntry", hall, me.party, GUEST + 0x910)
+        game.call("SaveData_SaveHallOfFame", me.save, hall, timeout=3000)
+        game.call("Heap_Free", hall)
+        me.open()
+        me.pick("PC")
+        me.pick("Hall")
+        me.wait_screen()
+        for _ in range(20):
+            if me.list_open():
+                break
+            game.press("b", 3, 60)
+        self.assertEqual(me.choices()[6:], ["Hall of Fame", "Back"])
         me.close()
 
     def test_not_in_the_distortion_world(self):
@@ -763,10 +887,11 @@ class Relearn(unittest.TestCase):
         me = Player()
         me.set_party(me.make("SHINX", 5), me.make("LUXRAY", 40), me.make("CATERPIE", 3), me.make("STARLY", 30, IS_EGG=1))
         me.open()
-        for slot in (2, 3):
+        me.pick("Moves")
+        for slot, said in ((2, "no move"), (3, "won't work")):
             me.pick("Relearn")
             me.pick_mon(slot)
-            self.assertIn("no move", me.through())
+            self.assertIn(said, me.through())
         before = [me.get(me.mon(1), MOVE + n) for n in range(4)]
         me.pick("Relearn")
         me.pick_mon(1)
@@ -789,6 +914,7 @@ class Relearn(unittest.TestCase):
         for n, move in enumerate(hms):
             me.game.call("Pokemon_ResetMoveSlot", me.mon(0), move, n)
         me.open()
+        me.pick("Moves")
         me.pick("Relearn")
         me.pick_mon(0)
         me.game.run(200)
@@ -819,10 +945,10 @@ class Evolve(unittest.TestCase):
         me.set_party(me.make("STARLY", 20), me.make("STARLY", 5), me.make("ONIX", 30, ITEM=items["ITEM_METAL_COAT"]),
                      me.make("NINCADA", 25), me.make("STARLY", 40, RULES_MARK=DEAD))
         me.open()
-        for slot in (1, 4):
+        for slot, said in ((1, "can't evolve"), (4, "won't work")):
             me.pick("Evolve")
             me.pick_mon(slot)
-            self.assertIn("can't evolve", me.through())
+            self.assertIn(said, me.through())
         for slot, want in ((0, "STARAVIA"), (2, "STEELIX"), (3, "NINJASK")):
             self.evolve(me, slot)
             self.assertEqual(me.get(me.mon(slot), SPECIES), species["SPECIES_" + want])
@@ -843,12 +969,200 @@ class Evolve(unittest.TestCase):
         self.assertEqual(me.get(me.mon(0), SPECIES), enum("species")["SPECIES_STARLY"])
 
 
+class Edge(unittest.TestCase):
+    def test_edge(self):
+        """One point before the next level, and that is where it stays"""
+        me = Player()
+        me.set_party(me.make("TURTWIG", 9), me.make("STARLY", 100), me.make("SHINX", 9, IS_EGG=1),
+                     me.make("SHINX", 9, HP=0, RULES_MARK=DEAD), me.make("SHINX", 9))
+        same = [me.game.read(me.mon(n), MON) for n in (1, 2, 3)]
+        me.open()
+        me.pick("Edge")
+        me.answer(True)
+        me.through()
+        self.assertEqual([me.game.read(me.mon(n), MON) for n in (1, 2, 3)], same)
+        for slot in (0, 4):
+            self.assertEqual(me.get(me.mon(slot), LEVEL), 9)
+            self.assertEqual(me.game.call("Pokemon_GetLevel", me.mon(slot)), 9)
+            me.set(me.mon(slot), EXP, me.get(me.mon(slot), EXP) + 1)
+            self.assertEqual(me.game.call("Pokemon_GetLevel", me.mon(slot)), 10)
+            me.set(me.mon(slot), EXP, me.get(me.mon(slot), EXP) - 1)
+        me.pick("Edge")
+        self.assertIn("Nobody", me.through())
+        me.close()
+
+
+class Tutor(unittest.TestCase):
+    def test_teach(self):
+        """For nothing, from anywhere. Afterwards the list is there again"""
+        me = Player()
+        me.set_party(me.make("CATERPIE", 9), me.make("CHIMCHAR", 9))
+        me.store(3, me.make("CHIMCHAR", 9))
+        me.open()
+        me.pick("Moves")
+        me.pick("Tutor")
+        me.pick_mon(1)
+        for place in (1, 6 + 3):
+            me.wait_screen()
+            for _ in range(60):
+                if me.mons_open():
+                    break
+                me.game.press("a", 3, 27)
+            mon = me.mon(1) if place == 1 else None
+            moves = [me.get(mon, MOVE + n) if mon else me.get_boxed(3, MOVE + n) for n in range(4)]
+            self.assertIn(enum("moves")["MOVE_MUD_SLAP"], moves)
+            self.assertIn(place, me.places())
+            if mon:
+                me.pick_mon(6 + 3)
+        me.close()
+
+
+class Boxes(unittest.TestCase):
+    """The list of Pokemon, and what is done with those in the boxes"""
+    def with_boxes(self):
+        me = Player()
+        me.set_party(me.make("STARLY", 20), me.make("TAUROS", 20))
+        for n, (name, level, values) in {0: ("STARLY", 20, {}), 2: ("STARLY", 20, {"RULES_MARK": DEAD}), 3: ("STARLY", 20, {"IS_EGG": 1}),
+                                         29: ("NINCADA", 25, {}), 65: ("LUXRAY", 40, {}), 539: ("CATERPIE", 9, {})}.items():
+            me.store(n, me.make(name, level, **values))
+        return me
+
+    def through_screen(self, me, button="a"):
+        me.game.run(120)
+        for _ in range(400):
+            if me.mons_open():
+                me.game.run(8)
+                return
+            me.game.press(button, 3, 13)
+        raise TimeoutError("still there")
+
+    def boxed_bytes(self, me, *left_out):
+        return {n: me.game.read(me.boxed(n), BOX_MON) for n in range(540) if n not in left_out}
+
+    def test_pages(self):
+        me = self.with_boxes()
+        memory = me.game.free_memory()
+        me.open()
+        me.pick("Evolve")
+        me.wait_mons()
+        seen = []
+        for _ in range(6):
+            seen.append((me.page(), me.places()))
+            me.game.press("right", 3, 12)
+        found = [0, 6, 6 + 29, 6 + 539]
+        self.assertEqual(seen, [(0, found), (1, [0, 1]), (2, [6, 8, 9, 35]), (4, [6 + 65]), (19, [6 + 539]), (0, found)])
+        me.game.press("left", 3, 12)
+        self.assertEqual(me.page(), 0)
+        self.assertEqual([c.rsplit("~", 1)[1] for c in me.choices()], ["STARAVIA", "STARAVIA", "NINJASK", "METAPOD"])
+        me.game.press("select", 3, 12)          # closes only this list
+        me.close()
+        self.assertEqual(me.game.free_memory(), memory)
+
+    def test_evolve(self):
+        species = {k[8:]: v for k, v in enum("species").items()}
+        me = self.with_boxes()
+        same = self.boxed_bytes(me, 0, 29, 539)
+        me.open()
+        me.pick("Evolve")
+        me.pick_mon(6, page=0)
+        self.through_screen(me)
+        self.assertEqual(me.get_boxed(0, SPECIES), species["STARAVIA"])
+        self.assertEqual((me.page(), me.places()), (0, [0, 6 + 29, 6 + 539]), "back in the list, without that one")
+        me.pick_mon(6 + 539, page=0)
+        self.through_screen(me)
+        me.pick_mon(6 + 29, page=0)
+        self.through_screen(me)
+        self.assertEqual([me.get_boxed(n, SPECIES) for n in (29, 539)], [species["NINJASK"], species["METAPOD"]])
+        self.assertEqual((me.count(), me.get(me.mon(2), SPECIES)), (3, species["SHEDINJA"]))
+        self.assertEqual((me.get(me.mon(0), SPECIES), me.places()), (species["STARLY"], [0]))
+        for place in (6 + 2, 6 + 3):            # died, and an Egg
+            me.pick_mon(place)
+            self.assertIn("won't work", me.through())
+        self.assertEqual(self.boxed_bytes(me, 0, 29, 539), same)
+        me.close()
+        want = self.boxed_bytes(me)
+        me.start_again()
+        self.assertTrue(self.boxed_bytes(me) == want, "it is in the save")
+
+    def test_stopped_with_b(self):
+        me = self.with_boxes()
+        before = self.boxed_bytes(me)
+        me.open()
+        me.pick("Evolve")
+        me.pick_mon(6, page=0)
+        self.through_screen(me, "b")
+        self.assertTrue(self.boxed_bytes(me) == before)
+        self.assertEqual(me.places(), [0, 6, 6 + 29, 6 + 539])
+
+    def test_relearn(self):
+        me = self.with_boxes()
+        same, before = self.boxed_bytes(me, 65), [me.get_boxed(65, MOVE + n) for n in range(4)]
+        party = [me.game.read(me.mon(n), MON) for n in range(2)]
+        me.open()
+        me.pick("Moves")
+        me.pick("Relearn")
+        me.pick_mon(6 + 65)
+        self.through_screen(me)
+        self.assertEqual((me.page(), me.places()), (4, [6 + 65]), "back in the same box")
+        after = [me.get_boxed(65, MOVE + n) for n in range(4)]
+        self.assertEqual(sum(a != b for a, b in zip(after, before)), 1, (before, after))
+        me.pick_mon(6 + 2)
+        self.assertIn("won't work", me.through())
+        self.assertEqual(self.boxed_bytes(me, 65), same)
+        self.assertEqual([me.game.read(me.mon(n), MON) for n in range(2)], party)
+        me.close()
+        want = self.boxed_bytes(me)
+        me.start_again()
+        self.assertTrue(self.boxed_bytes(me) == want, "it is in the save")
+
+    def test_happiness(self):
+        """As the game would write it, and the list stays where it was"""
+        me = self.with_boxes()
+        want = self.boxed_bytes(me)
+        me.game.w32(GUEST + 0xA00, 255)
+        me.game.write(GUEST + 0xA10, want[29])
+        me.game.call("BoxPokemon_SetValue", GUEST + 0xA10, FRIENDSHIP, GUEST + 0xA00)
+        want[29] = me.game.read(GUEST + 0xA10, BOX_MON)
+        me.open()
+        me.pick("Max")
+        me.pick_mon(6 + 29)
+        self.assertIn("is as happy", me.through())
+        me.wait_mons()
+        self.assertEqual((me.page(), me.game.u16(variables()["picking"] + 8)), (2, 3))
+        self.assertTrue(me.choices()[3].endswith("255/255"))
+        for place in (6 + 2, 6 + 3):
+            me.pick_mon(place)
+            self.assertIn("won't work", me.through())
+        self.assertTrue(self.boxed_bytes(me) == want)
+        me.close()
+
+    def test_full_boxes(self):
+        me = Player()
+        mon = me.make("CATERPIE", 20)
+        for n in range(540):
+            me.store(n, mon)
+        me.set_party(*[mon] * 6)
+        memory = me.game.free_memory()
+        me.open()
+        me.pick("Evolve")
+        start = me.game.frames
+        me.wait_mons()
+        self.assertLess(me.game.frames - start, 600)
+        self.assertEqual(me.places(), list(range(200)), "the rest are on the pages of their boxes")
+        self.assertGreater(me.game.free_memory()[11], 0x8000)
+        for _ in range(19):
+            me.game.press("right", 3, 30)       # 30 levels to look up
+        self.assertEqual((me.page(), me.places()), (19, list(range(516, 546))))
+        me.close()
+        self.assertEqual(me.game.free_memory(), memory)
+
+
 class Vanilla(unittest.TestCase):
     """The rest of the game stays as it is"""
 
     def test_what_it_changes(self):
         lines = [x for x in LinkedPlatinum({"Vanilla.Menu": 1}).changes().splitlines() if "feature 6 changes" in x]
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 7)
         self.assertEqual(LinkedPlatinum({"Vanilla.Menu": 0}).changes(), "")
 
     def play(self, settings):
